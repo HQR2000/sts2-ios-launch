@@ -1,0 +1,23 @@
+docs/ios-checks.zh-CN.md
+  s_ad6c8966f33373::t_70baae51c39c4a 1-40
+README.md
+  s_ad6c8966f33373::t_70baae51c39c4a 12-13,65,116-123,160-161,274-277
+tests/check.sh
+  s_ad6c8966f33373::t_70baae51c39c4a 1-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "163ac57763a74d9e99fa9d429d040dab865dea0c",
+  "prompts": {},
+  "sessions": {
+    "s_ad6c8966f33373": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27db1-b00d-7831-8aff-581bf77a3a64",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "heqr <heqr@trip.com>"
+    }
+  }
+}
