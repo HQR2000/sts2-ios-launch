@@ -103,6 +103,26 @@ sealed partial class PortCloudStore
 		return sha;
 	}
 
+	// Developer connectivity check: verify the selected Steam save in memory only.
+	// No local file access, reconciliation, uploads or "verified" status changes.
+	internal static async Task<int> CheckRemoteProgressAsync(SteamCm cm, CancellationToken ct)
+	{
+		var files = await SteamApi.EnumerateAsync(cm, ct).ConfigureAwait(false);
+		var cloud = files.Where(f => IsProgress(f.Name)).ToDictionary(f => f.Name, StringComparer.Ordinal);
+		PortCloud.Log($"read-only check: {files.Count} cloud files, {cloud.Count} profile and progress files");
+		int slot = 1;
+		if (cloud.TryGetValue(Selector, out var selector))
+		{
+			var data = await SteamApi.DownloadAsync(cm, Selector, ct).ConfigureAwait(false);
+			Validate(selector, data);
+			slot = InspectProgress(Selector, data);
+		}
+		if (!cloud.TryGetValue(ProgressPath(slot), out var progress))
+			throw new InvalidDataException("No Steam progress for the selected profile.");
+		Validate(progress, await SteamApi.DownloadAsync(cm, progress.Name, ct).ConfigureAwait(false));
+		return slot;
+	}
+
 	// A timestamp alone cannot resolve same-second changes. An old state.json without
 	// hashes is upgraded after a verified match. Until then preserve Steam on ambiguity.
 	async Task<int> SyncProgressAsync(Dictionary<string, CloudFile> cloud, bool inGame, CancellationToken ct)

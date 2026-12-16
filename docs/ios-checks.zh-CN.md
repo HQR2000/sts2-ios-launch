@@ -16,6 +16,23 @@ cd sts2-ios-launch
 
 上面的命令使用 Mac 上 Steam 的默认安装目录。如果游戏是从别处拷贝的，在最后一行加上 `--game "/你的游戏目录"`。若已克隆仓库，先确认没有未保存的改动，再运行 `git fetch origin` 和 `git switch fix/steam-progress-and-frame-diagnostics`。
 
+## 只读检查 Steam 连接
+
+如果日志里出现 `directory failed: socket ConnectionReset`，说明获取 Steam 服务器列表时连接被重置。客户端会在目录请求失败或超过 2 秒时，改用内置的 Steam 官方服务器，通过 443 端口建立加密 WebSocket 连接。证书和主机名仍由系统校验。下一次建立连接时会重新查询目录。
+
+手机已保存 Steam 登录信息时，可以先保存并退出游戏，在 Xcode 中设置一次性启动环境变量 `STS2_CLOUD_CHECK_ONLY=1`，或在终端运行以下命令。将设备标识和 App 标识换成本机实际值。
+
+```bash
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun devicectl device process launch \
+  --device "<设备标识>" --environment-variables '{"STS2_CLOUD_CHECK_ONLY":"1"}' "<App 标识>"
+```
+
+应用会尝试登录、列出云文件，并在内存中下载和检查选中的进度。检查不会执行同步、清除登录信息或上传存档。日志 `Documents/godot.log` 中的 `read-only check: downloaded and validated Steam profile` 表示云端进度可以读取。出现 `read-only check finished` 后应用会停在启动页，关闭该进程即可。使用 Xcode 启动时请先取消该环境变量，再正常启动检查档位。
+
+## 仅在本机恢复备份
+
+先备份手机存档并退出游戏。如果需要恢复手机上的进度并保留 Steam 现状，在应用容器创建空文件 `Documents/port_cloud/local_only`，再恢复相应档位的 `progress.save`。启动时主菜单会显示 `Steam Cloud · Paused`，本机所有档位都只在手机上读写。仅当准备好双向同步后，才在面板里选择 `Resume sync` 并确认。重新启动时若本地与 Steam 有冲突，将优先采用 Steam 进度。
+
 ## 依次验证
 
 1. **旋转**。关闭系统方向锁。展开后在横竖屏之间切换，再折叠并向左右翻转。战斗中、从后台恢复时各试一次。检查手牌、能量球和结束回合按钮是否可见，点击位置是否准确。

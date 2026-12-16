@@ -34,6 +34,10 @@ static class PortCloud
 	// Testing: while Documents/port_cloud_offline exists, Steam is treated as unreachable.
 	const string OfflineFlag = "user://port_cloud_offline";
 	static string? _offlineFlagPath;
+	// A recovered phone save may be newer than the progress currently on Steam.
+	// Keep it out of both directions of automatic sync until the user opts back in.
+	const string LocalOnlyFlag = "user://port_cloud/local_only";
+	static bool _localOnly, _resumeOnRestart;
 
 	public static void Log(string msg) => GD.Print("[CLOUD] " + msg);
 
@@ -48,6 +52,13 @@ static class PortCloud
 #if STS2_V0111
 			// A partial recovery also reports Success. Never verify missing or discarded unlocks.
 			loaded &= result.SaveData != null && result.Status != ReadSaveStatus.RecoveredWithDataLoss;
+			if (_localOnly)
+			{
+				Log($"local profile {SaveManager.Instance.CurrentProfileId} load: {result.Status}");
+				if (loaded && result.SaveData is { } save)
+					Log($"loaded progress: schema={save.SchemaVersion} epochs={save.Epochs.Count} " +
+						$"maxAscensions=[{string.Join(",", save.CharStats.Select(c => c.MaxAscension))}] multiplayer={save.MaxMultiplayerAscension}");
+			}
 #endif
 			Store?.ProgressLoaded(SaveManager.Instance.CurrentProfileId, loaded);
 		};
@@ -67,14 +78,21 @@ static class PortCloud
 				PortHooks.SteamId = creds.SteamId;
 				PortHooks.PersonaName = creds.PersonaName;
 			}
-			Store = new PortCloudStore(ProjectSettings.GlobalizePath(basePath), basePath, ProjectSettings.GlobalizePath("user://port_cloud"));
-			Store.ConnectionLost = why => StartReconnecting("uploads failed: " + why);
-			_offlineFlagPath = ProjectSettings.GlobalizePath(OfflineFlag);
-			if (System.IO.File.Exists(_offlineFlagPath)) Log("simulating offline (" + OfflineFlag + " exists)");
 			_account = creds == null ? null : creds.PersonaName ?? creds.AccountName;
 			// res://port/steam_cloud_menu.gd (main-menu Steam Cloud panel) reads status and starts actions through these.
 			Engine.Singleton.SetMeta("port_cloud_status", Callable.From(GetStatus));
 			Engine.Singleton.SetMeta("port_cloud_action", Callable.From<string, bool>(StartAction));
+			_localOnly = System.IO.File.Exists(ProjectSettings.GlobalizePath(LocalOnlyFlag));
+			if (_localOnly)
+			{
+				Store = null;
+				Log("local-only saves: cloud sync paused for this device");
+				return new SaveManager(local);
+			}
+			Store = new PortCloudStore(ProjectSettings.GlobalizePath(basePath), basePath, ProjectSettings.GlobalizePath("user://port_cloud"));
+			Store.ConnectionLost = why => StartReconnecting("uploads failed: " + why);
+			_offlineFlagPath = ProjectSettings.GlobalizePath(OfflineFlag);
+			if (System.IO.File.Exists(_offlineFlagPath)) Log("simulating offline (" + OfflineFlag + " exists)");
 			Log($"save store {basePath} + Steam Cloud ({(creds != null ? "saved sign-in" : "not signed in")})");
 			return new SaveManager(new CloudSaveStore(local, Store), local);
 		}
@@ -88,6 +106,34 @@ static class PortCloud
 	// Replaces NGame.DoCloudSync; GameStartup waits for this task before loading the profile.
 	static async Task CloudSync()
 	{
+		// Opt-in for a single launch from Xcode/devicectl. Never enter normal sync,
+		// prompt for credentials, or clear a saved login during this diagnostic.
+		if (OS.GetEnvironment("STS2_CLOUD_CHECK_ONLY") == "1")
+		{
+			try
+			{
+				var creds = Credentials.Load();
+				if (creds == null) { Log("read-only check: no saved sign-in"); return; }
+				using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+				var session = new SteamSession(creds);
+				using var connection = session.Cm;
+				int slot = await Task.Run(async () =>
+				{
+					var cm = await session.EnsureAsync(cts.Token).ConfigureAwait(false);
+					return await PortCloudStore.CheckRemoteProgressAsync(cm, cts.Token).ConfigureAwait(false);
+				});
+				Log($"read-only check: downloaded and validated Steam profile {slot}");
+			}
+			catch (Exception e) { Log("read-only check failed: " + SteamCmConnector.Failure(e, default)); }
+			finally
+			{
+				// iOS ignores SceneTree.Quit. Keep GameStartup from opening any profile
+				// while the developer collecting this check closes the process.
+				Log("read-only check finished; close the diagnostic session");
+				await Task.Delay(Timeout.Infinite);
+			}
+			return;
+		}
 		var store = Store;
 		if (store == null) return;
 		_syncing = true;
@@ -461,6 +507,8 @@ static class PortCloud
 		var store = Store;
 		var d = new Godot.Collections.Dictionary
 		{
+			["local_only"] = _localOnly,
+			["resume_on_restart"] = _resumeOnRestart,
 			["signed_in"] = _account != null,
 			["account"] = _account ?? "",
 			["online"] = store?.Online ?? false,
@@ -490,6 +538,18 @@ static class PortCloud
 
 	static bool StartAction(string action)
 	{
+		if (_localOnly)
+		{
+			if (action != "resume" || _resumeOnRestart) return false;
+			try
+			{
+				System.IO.File.Delete(ProjectSettings.GlobalizePath(LocalOnlyFlag));
+				_resumeOnRestart = true;
+				_result = "Close and reopen the game to resume Steam Cloud sync.";
+				return true;
+			}
+			catch (Exception) { _result = "Could not resume sync. Saves remain on this device."; return false; }
+		}
 		if (Store == null || _syncing || _busy.Length > 0 || action is not ("check" or "pull" or "push")) return false;
 		if ((action == "push" && !Store.CanPush) || !Transfers.Wait(0)) return false;
 		if (action == "check") _result = "";

@@ -20,6 +20,7 @@ var _confirm_label: Label
 var _buttons: HBoxContainer
 var _pull_button: Button
 var _push_button: Button
+var _resume_button: Button
 var _close_button: Button
 var _confirm_buttons: HBoxContainer
 var _confirm_ok: Button
@@ -111,6 +112,8 @@ func _action(name: String) -> void:
 func _state_text() -> String:
 	if _status.is_empty():
 		return "Unavailable"
+	if _status.get("local_only", false):
+		return "Paused"
 	if _status.syncing:
 		return "Syncing…"
 	if _status.busy != "":
@@ -222,6 +225,7 @@ func _open_panel() -> void:
 	col.add_child(_buttons)
 	_pull_button = _make_button(_buttons, "Pull from Steam", func(): _ask_confirm("pull"))
 	_push_button = _make_button(_buttons, "Push to Steam", func(): _ask_confirm("push"))
+	_resume_button = _make_button(_buttons, "Resume sync", func(): _ask_confirm("resume"))
 	_close_button = _make_button(_buttons, "Close", _close_panel)
 
 	_confirm_buttons = HBoxContainer.new()
@@ -233,7 +237,8 @@ func _open_panel() -> void:
 
 	get_tree().root.add_child(_layer)
 	_ask_confirm("")
-	_action("check")
+	if not _status.get("local_only", false):
+		_action("check")
 
 
 func _make_button(parent: Container, text: String, on_press: Callable) -> Button:
@@ -263,6 +268,9 @@ func _close_panel() -> void:
 func _ask_confirm(action: String) -> void:
 	_confirm_action = action
 	match action:
+		"resume":
+			_confirm_label.text = "Resume automatic sync on the next launch? Steam may replace restored progress on this iPhone. Local changes may also be uploaded to Steam."
+			_confirm_ok.text = "Resume sync"
 		"pull":
 			_confirm_label.text = "Replace this iPhone's saves with the ones in Steam Cloud? Progress on this iPhone " \
 				+ "that isn't in Steam Cloud will be replaced. A backup of the current iPhone saves is kept on this iPhone."
@@ -285,9 +293,13 @@ func _update_panel() -> void:
 	if _layer == null or _status_label == null:
 		return
 	var s := _status
+	var local_only := bool(s.get("local_only", false))
 	var lines := PackedStringArray()
 	if s.is_empty():
 		lines.append("Steam Cloud isn't available in this build.")
+	elif local_only:
+		lines.append("[b]Steam Cloud paused[/b]")
+		lines.append("Restored saves and new progress stay on this iPhone. Automatic uploads and downloads are off.")
 	else:
 		lines.append("[b]Account:[/b] %s" % (s.account if s.signed_in else "not signed in"))
 		lines.append("[b]Status:[/b] %s" % _state_text())
@@ -320,10 +332,14 @@ func _update_panel() -> void:
 	_confirm_buttons.visible = confirming
 	_buttons.visible = not confirming
 	var can := bool(s.get("can_transfer", false))
+	_pull_button.visible = not local_only
+	_push_button.visible = not local_only
+	_resume_button.visible = local_only
+	_resume_button.disabled = s.get("resume_on_restart", false)
 	_pull_button.disabled = not can
 	_push_button.disabled = not can or not s.get("can_push", true)
 	_close_button.disabled = busy != ""
-	_confirm_ok.disabled = not can or (_confirm_action == "push" and _push_button.disabled)
+	_confirm_ok.disabled = _resume_button.disabled if _confirm_action == "resume" else (not can or (_confirm_action == "push" and _push_button.disabled))
 
 
 func _compare_text(c: Dictionary) -> String:

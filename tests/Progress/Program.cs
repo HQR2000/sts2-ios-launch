@@ -47,6 +47,14 @@ try
 	Check(empty.NeedsInitialUpload, "empty Steam account keeps phone-only progress without profile.save");
 	cloud[selector] = Encoding.UTF8.GetBytes("""{"last_profile_id":2}""");
 	foreach (int n in new[] { 1, 2, 3 }) cloud[Slot(n)] = Progress(n);
+	Check(await PortCloudStore.CheckRemoteProgressAsync(new SteamCm(), ct) == 2 &&
+		SteamApi.Writes == 0 && !File.Exists(Local(Slot(2))) && !File.Exists(Local(selector)),
+		"read-only check selects the Steam profile without syncing");
+	SteamApi.Corrupt = Slot(2);
+	try { await PortCloudStore.CheckRemoteProgressAsync(new SteamCm(), ct); throw new Exception("accepted corrupted remote progress"); }
+	catch (InvalidDataException) { }
+	SteamApi.Corrupt = null;
+	Check(SteamApi.Writes == 0 && !File.Exists(Local(Slot(2))), "failed read-only check never uploads or restores");
 	var store = await Startup();
 	Check(!store.ProgressVerified && store.LastSyncUnix == 0, "don't claim success before the game loads");
 	store.ProgressLoaded(2, true);
