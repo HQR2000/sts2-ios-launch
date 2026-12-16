@@ -1,0 +1,36 @@
+src/native/PortPerf.cs
+  s_ad6c8966f33373::t_b4c501dc60ffe2 16-17,124-128,130-132,156,169-170,186-189
+tests/Perf/Program.cs
+  s_ad6c8966f33373::t_0584785a98df5f 1-67
+tests/Perf/Perf.csproj
+  s_ad6c8966f33373::t_0584785a98df5f 1-9
+src/native/Port/PortFrameRate.cs
+  s_ad6c8966f33373::t_7870f9db960dbd 24-25,56-62,70-71,73-75,136-137
+tests/test_analyze_log.py
+  s_ad6c8966f33373::t_af2d65dd7c3c96 1-66
+src/native/Port/PortInteractionPerf.cs
+  s_ad6c8966f33373::t_45ab63fa3b7b7c 1-116
+src/native/Port/PortGcPacer.cs
+  s_ad6c8966f33373::t_8afea8d6638eb9 33,40-42,45,47-48,51-58,71,93
+tools/analyze_log.py
+  s_ad6c8966f33373::t_8de8ec1bcae49d 1-12,14-38,41-55,57-69,71-103,106-108,111-123,128-130,134-135,138-156
+  s_ad6c8966f33373::t_851888becbd9ad 13,39-40,56,70,104-105,109-110,124-126,131-133,136-137
+src/pck/port/display.gd
+  s_ad6c8966f33373::t_bd7550b87a5008 87,89-91,447-448,462-478,480,485,498,506-510,520
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "5a3a309854d2670361a136a62e3d01582e39410e",
+  "prompts": {},
+  "sessions": {
+    "s_ad6c8966f33373": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27db1-b00d-7831-8aff-581bf77a3a64",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "heqr <heqr@trip.com>"
+    }
+  }
+}
