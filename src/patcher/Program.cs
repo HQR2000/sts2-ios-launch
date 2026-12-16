@@ -130,6 +130,11 @@ if (asm.Name.Name == "GodotSharp")
 }
 else if (asm.Name.Name == "sts2")
 {
+	// A diagnostic only. The game owns this control and the fast-mode preference.
+	Console.WriteLine(module.GetType("MegaCrit.Sts2.Core.Nodes.Screens.Settings.NFastModeTickbox") != null
+		? "Fast Mode: found the game's settings checkbox"
+		: "Fast Mode: checkbox type not recognized, check this version's settings");
+
 	// Steam Cloud saves without Steamworks: hooks that the port's own assembly (sts2native) fills in.
 	var runtime = module.GetTypeReferences().First(t => t.FullName == "System.Threading.Tasks.Task").Scope;
 	var taskRef = new TypeReference("System.Threading.Tasks", "Task", module, runtime);
@@ -175,6 +180,43 @@ else if (asm.Name.Name == "sts2")
 	}
 	Prefix(Method("MegaCrit.Sts2.Core.Saves.SaveManager", "ConstructDefault"), constructHook, invokeSaveManager);
 	Prefix(Method("MegaCrit.Sts2.Core.Nodes.NGame", "DoCloudSync"), cloudSyncHook, invokeTask);
+
+	// File sync finishes before the game reads progress. Report the actual load result
+	// on every normal exit (including profile switches) and return it unchanged.
+	{
+		var m = Method(saveManager.FullName, "InitProgressData");
+		var exits = m.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList();
+		if (m.HasParameters || m.ReturnType is not GenericInstanceType { Name: "ReadSaveResult`1" } || exits.Count == 0)
+			throw new Exception($"unexpected progress loader: {m.FullName}");
+		var action = Generic("Action", m.ReturnType);
+		var hook = Field("ProgressLoaded", action);
+		var result = new VariableDefinition(m.ReturnType);
+		m.Body.Variables.Add(result);
+		m.Body.SimplifyMacros();
+		var il = m.Body.GetILProcessor();
+		var store = il.Create(OpCodes.Stloc, result);
+		var invoke = il.Create(OpCodes.Ldloc, result);
+		var done = il.Create(OpCodes.Ldloc, result);
+		// Reuse the original instructions so branches and switch targets follow the hook.
+		foreach (var ret in exits)
+		{
+			ret.OpCode = OpCodes.Br;
+			ret.Operand = store;
+		}
+		il.Append(store);
+		il.Emit(OpCodes.Ldsfld, hook);
+		il.Emit(OpCodes.Dup);
+		il.Emit(OpCodes.Brtrue, invoke);
+		il.Emit(OpCodes.Pop);
+		il.Emit(OpCodes.Br, done);
+		il.Append(invoke);
+		il.Emit(OpCodes.Callvirt, Invoke(action, false));
+		il.Append(done);
+		il.Emit(OpCodes.Ret);
+		m.Body.OptimizeMacros();
+		patched++;
+		Console.WriteLine($"SaveManager.InitProgressData reports to PortHooks.ProgressLoaded ({exits.Count} exits)");
+	}
 
 	// GameStartup only waits for the cloud sync while Steamworks is initialized; always wait instead.
 	var ngame = module.GetType("MegaCrit.Sts2.Core.Nodes.NGame");

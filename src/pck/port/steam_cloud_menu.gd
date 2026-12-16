@@ -128,6 +128,10 @@ func _state_text() -> String:
 		return "Changes on Steam"
 	if not c.is_empty() and (c.not_uploaded + c.only_here) > 0:
 		return "Not uploaded"
+	if _status.get("last_error", "") != "":
+		return "Check sync"
+	if not _status.get("progress_verified", false):
+		return "Progress unverified"
 	return "Synced"
 
 
@@ -287,6 +291,8 @@ func _update_panel() -> void:
 	else:
 		lines.append("[b]Account:[/b] %s" % (s.account if s.signed_in else "not signed in"))
 		lines.append("[b]Status:[/b] %s" % _state_text())
+		if s.get("profile_slot", 0) > 0:
+			lines.append("[b]Profile %d:[/b] %s" % [s.profile_slot, "Progress verified" if s.get("progress_verified", false) else "Progress unverified"])
 		lines.append("[b]Last synced:[/b] %s" % _format_time(int(s.last_sync)))
 		lines.append("[b]Steam Cloud:[/b] %d save files    [b]Waiting to upload:[/b] %d" % [s.cloud_files, s.pending])
 		var c: Dictionary = s.get("compare", {})
@@ -315,9 +321,9 @@ func _update_panel() -> void:
 	_buttons.visible = not confirming
 	var can := bool(s.get("can_transfer", false))
 	_pull_button.disabled = not can
-	_push_button.disabled = not can
+	_push_button.disabled = not can or not s.get("can_push", true)
 	_close_button.disabled = busy != ""
-	_confirm_ok.disabled = not can
+	_confirm_ok.disabled = not can or (_confirm_action == "push" and _push_button.disabled)
 
 
 func _compare_text(c: Dictionary) -> String:

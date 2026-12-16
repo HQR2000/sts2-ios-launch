@@ -2,14 +2,13 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -49,8 +48,9 @@ public sealed class SteamCm : IDisposable
 	public const uint ProtocolVersion = 65581;
 	public const int OsType = 16; // Windows 10: the client OS type SteamKit2 users most commonly report
 
-	static string[]? _servers;
-	static int _serverCursor;
+	static readonly SteamCmConnector Connector = new(
+		ct => Http.GetStringAsync("https://api.steampowered.com/ISteamDirectory/GetCMListForConnect/v1/?cellid=0&cmtype=websockets&maxcount=20", ct),
+		(ws, uri, ct) => ws.ConnectAsync(uri, ct));
 
 	readonly SemaphoreSlim _sendLock = new(1, 1);
 	readonly ConcurrentDictionary<ulong, TaskCompletionSource<(ProtoMsg hdr, byte[] body)>> _jobs = new();
@@ -68,53 +68,30 @@ public sealed class SteamCm : IDisposable
 	public ulong SteamId => _steamId;
 	public string? PersonaName { get; private set; }
 
-	static async Task<string[]> GetServersAsync(CancellationToken ct)
-	{
-		if (_servers is { Length: > 0 }) return _servers;
-		var json = await Http.GetStringAsync(
-			"https://api.steampowered.com/ISteamDirectory/GetCMListForConnect/v1/?cellid=0&cmtype=websockets&maxcount=20", ct)
-			.ConfigureAwait(false);
-		using var doc = JsonDocument.Parse(json);
-		var list = new List<string>();
-		foreach (var s in doc.RootElement.GetProperty("response").GetProperty("serverlist").EnumerateArray())
-			if (s.TryGetProperty("type", out var t) && t.GetString() == "websockets" && s.GetProperty("endpoint").GetString() is { } ep)
-				list.Add(ep);
-		if (list.Count == 0) throw new IOException("Steam directory returned no WebSocket CM servers");
-		return _servers = list.ToArray();
-	}
-
 	public async Task ConnectAsync(CancellationToken ct = default)
 	{
 		Disconnect();
-		var servers = await GetServersAsync(ct).ConfigureAwait(false);
-		Exception? last = null;
-		for (int attempt = 0; attempt < 3; attempt++)
+		var timer = Stopwatch.StartNew();
+		var (ws, ep) = await Connector.OpenAsync(ct).ConfigureAwait(false);
+		_ws = ws;
+		try
 		{
-			string ep = servers[(int)((uint)Interlocked.Increment(ref _serverCursor) % (uint)servers.Length)];
-			var ws = new ClientWebSocket();
-			try
-			{
-				using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-				cts.CancelAfter(TimeSpan.FromSeconds(10));
-				await ws.ConnectAsync(new Uri($"wss://{ep}/cmsocket/"), cts.Token).ConfigureAwait(false);
-				_ws = ws;
-				_loggedOn = false;
-				_steamId = 0;
-				_sessionId = 0;
-				_recvCts = new CancellationTokenSource();
-				_ = Task.Run(() => ReceiveLoop(ws, _recvCts.Token));
-				await SendAsync(EMsgClientHello, new ProtoWriter(), new ProtoWriter().U32(1, ProtocolVersion), ct).ConfigureAwait(false);
-				Log($"[STEAM] connected to {ep}");
-				return;
-			}
-			catch (Exception e) when (!ct.IsCancellationRequested)
-			{
-				last = e;
-				ws.Dispose();
-				Log($"[STEAM] connect to {ep} failed: {e.Message}");
-			}
+			ct.ThrowIfCancellationRequested();
+			_loggedOn = false;
+			_steamId = 0;
+			_sessionId = 0;
+			_recvCts = new CancellationTokenSource();
+			var recvToken = _recvCts.Token;
+			_ = Task.Run(() => ReceiveLoop(ws, recvToken));
+			await SendAsync(EMsgClientHello, new ProtoWriter(), new ProtoWriter().U32(1, ProtocolVersion), ct).ConfigureAwait(false);
+			Log($"[STEAM] connected to {ep} ({timer.ElapsedMilliseconds} ms)");
 		}
-		throw new IOException("Could not connect to Steam", last);
+		catch (Exception e)
+		{
+			Disconnect();
+			Log($"[STEAM] hello failed: {SteamCmConnector.Failure(e, ct)} ({timer.ElapsedMilliseconds} ms)");
+			throw;
+		}
 	}
 
 	public async Task LogOnAsync(string accountName, string refreshToken, byte[] machineId, string machineName, CancellationToken ct = default)
@@ -136,10 +113,20 @@ public sealed class SteamCm : IDisposable
 			.Str(96, machineName)
 			.Bool(102, true)
 			.Str(108, refreshToken);
-		await SendAsync(EMsgClientLogon, hdr, body, ct, raw: true).ConfigureAwait(false);
-		var resp = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(20), ct).ConfigureAwait(false);
-		int result = resp.I32(1, 2);
-		if (result != 1) throw new SteamException(result, "Steam logon failed");
+		var timer = Stopwatch.StartNew();
+		try
+		{
+			await SendAsync(EMsgClientLogon, hdr, body, ct, raw: true).ConfigureAwait(false);
+			var resp = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(20), ct).ConfigureAwait(false);
+			int result = resp.I32(1, 2);
+			if (result != 1) throw new SteamException(result, "Steam logon failed");
+		}
+		catch (Exception e)
+		{
+			Disconnect();
+			Log($"[STEAM] logon failed: {SteamCmConnector.Failure(e, ct)} ({timer.ElapsedMilliseconds} ms)");
+			throw;
+		}
 	}
 
 	public async Task LogOnAnonymousAsync(CancellationToken ct = default)
@@ -229,6 +216,7 @@ public sealed class SteamCm : IDisposable
 					if (r.MessageType == WebSocketMessageType.Close) return;
 					ms.Write(buf, 0, r.Count);
 				} while (!r.EndOfMessage);
+				if (ct.IsCancellationRequested || !ReferenceEquals(_ws, ws)) return;
 				try { HandlePacket(ms.ToArray()); }
 				catch (Exception e) { Log("[STEAM] bad packet: " + e.Message); }
 			}
@@ -317,7 +305,9 @@ public sealed class SteamCm : IDisposable
 	{
 		var ws = _ws;
 		_ws = null;
-		_recvCts?.Cancel();
+		var recvCts = Interlocked.Exchange(ref _recvCts, null);
+		recvCts?.Cancel();
+		recvCts?.Dispose();
 		OnDisconnected();
 		if (ws == null) return;
 		try { ws.Abort(); } catch { }

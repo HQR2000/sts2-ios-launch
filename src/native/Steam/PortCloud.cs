@@ -28,6 +28,7 @@ static class PortCloud
 	static volatile string _busy = "", _result = "";
 	static PortCloudStore.Comparison? _compare;
 	static long _compareUnix;
+	static readonly SemaphoreSlim Transfers = new(1, 1); // reconnect, deferred reload and panel actions share a session
 	static int _reconnecting; // 1 while ReconnectLoop runs
 	static int _pullingHeld;  // 1 while PullHeldAtMainMenu waits for the main menu
 	// Testing: while Documents/port_cloud_offline exists, Steam is treated as unreachable.
@@ -41,6 +42,7 @@ static class PortCloud
 	{
 		PortHooks.ConstructSaveManager = ConstructSaveManager;
 		PortHooks.CloudSync = CloudSync;
+		PortHooks.ProgressLoaded = result => Store?.ProgressLoaded(SaveManager.Instance.CurrentProfileId, result.Success);
 		SteamCm.Log = s => GD.Print(s);
 		SteamSession.SimulateOffline = () => _offlineFlagPath != null && System.IO.File.Exists(_offlineFlagPath);
 	}
@@ -65,7 +67,7 @@ static class PortCloud
 			// res://port/steam_cloud_menu.gd (main-menu Steam Cloud panel) reads status and starts actions through these.
 			Engine.Singleton.SetMeta("port_cloud_status", Callable.From(GetStatus));
 			Engine.Singleton.SetMeta("port_cloud_action", Callable.From<string, bool>(StartAction));
-			Log($"save store {basePath} + Steam Cloud ({(creds != null ? "signed in as " + creds.AccountName : "not signed in")})");
+			Log($"save store {basePath} + Steam Cloud ({(creds != null ? "saved sign-in" : "not signed in")})");
 			return new SaveManager(new CloudSaveStore(local, Store), local);
 		}
 		catch (Exception e)
@@ -80,21 +82,17 @@ static class PortCloud
 	{
 		var store = Store;
 		if (store == null) return;
-		bool gameSyncStarted = false;
 		_syncing = true;
 		try
 		{
-			await SyncCore(store, () => gameSyncStarted = true);
+			await SyncCore(store);
 		}
 		catch (Exception e)
 		{
 			GD.PrintErr("[CLOUD] sync failed: " + e);
-			store.LastError = e.Message;
-			if (!gameSyncStarted)
-			{
-				store.Online = false;
-				StartReconnecting("startup sync failed");
-			}
+			store.LastError = Failure(store, e);
+			store.Online = false;
+			StartReconnecting("startup sync failed");
 			Toast("Steam Cloud sync failed. Your progress will sync when Steam is reachable again.", 6);
 		}
 		finally
@@ -103,7 +101,13 @@ static class PortCloud
 		}
 	}
 
-	static async Task SyncCore(PortCloudStore store, Action markGameSync)
+	static string Failure(PortCloudStore store, Exception e)
+	{
+		string stage = store.Session?.Stage ?? "Steam Cloud";
+		return stage + ": " + (e is OperationCanceledException or TimeoutException ? "timed out" : e.Message);
+	}
+
+	static async Task SyncCore(PortCloudStore store)
 	{
 		var creds = Credentials.Load();
 		string? prompt = null;
@@ -132,13 +136,16 @@ static class PortCloud
 			{
 				Log("saved Steam sign-in rejected: " + e.Message);
 				Credentials.Clear();
+				store.Session?.Cm.Dispose();
 				store.Session = null;
 				creds = null;
 				prompt = "Your Steam sign-in expired. Sign in again to keep your saves synced with Steam Cloud.";
 			}
 			catch (Exception e)
 			{
-				Log("Steam Cloud unreachable: " + e.Message);
+				store.LastError = Failure(store, e);
+				Log("Steam Cloud unreachable: " + store.LastError);
+				store.Session?.Cm.Dispose();
 				store.Session = null;
 				Toast("Playing offline. Your progress will sync with Steam Cloud when you're back online.", 6);
 				StartReconnecting("Steam unreachable at launch");
@@ -154,7 +161,9 @@ static class PortCloud
 
 		using (var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3)))
 		{
+			store.Session.Stage = "Checking progress";
 			await Task.Run(() => store.ReconcileAsync(cts.Token));
+			store.Session.Stage = "Downloading saves";
 			// Progress is posted from download threads with CallDeferred, which can run after the game's sync (and the
 			// final toast) when that sync completes within one frame; drop any update that arrives late.
 			_prefetching = true;
@@ -171,9 +180,8 @@ static class PortCloud
 		}
 
 		store.Online = true;
-		markGameSync();
 		var sm = SaveManager.Instance;
-		if (sm.ShouldOverwriteCloudWithLocal())
+		if (store.NeedsInitialUpload || sm.ShouldOverwriteCloudWithLocal())
 		{
 			Log("Steam Cloud has no saves yet: uploading local saves");
 			await sm.OverwriteCloudWithLocal();
@@ -182,10 +190,9 @@ static class PortCloud
 		{
 			await sm.SyncCloudToLocal();
 		}
-		store.SnapshotState();
-		store.Kick();
-		Log("sync complete");
-		Toast(creds.PersonaName is { Length: > 0 } n ? $"Steam Cloud synced ({n})" : "Steam Cloud synced", 3);
+		store.SnapshotState(); // ProgressLoaded releases queued writes after the game reads the file.
+		Log("sync complete, awaiting progress load");
+		Toast("Loading your saves…", 2);
 	}
 
 	static async Task<Credentials?> SignInAsync(string? prompt)
@@ -243,7 +250,7 @@ static class PortCloud
 					MachineSeed = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)),
 				};
 				creds.Save();
-				Log($"signed in as {creds.AccountName} ({creds.SteamId})");
+				Log("Steam sign-in saved");
 				return creds;
 			}
 		}
@@ -333,19 +340,22 @@ static class PortCloud
 				var creds = Credentials.Load();
 				if (store == null || creds == null) return; // not signed in: nothing to sync
 				if (store.Online) return;                  // a manual pull/push from the panel got there first
-				if (_syncing || _busy.Length > 0) continue;
+				if (_syncing || _busy.Length > 0 || !Transfers.Wait(0)) continue;
 				try
 				{
+					if (store.Online) return;
 					store.Session ??= new SteamSession(creds);
 					using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
 					await store.GoOnlineAsync(cts.Token).ConfigureAwait(false);
-					var (pushed, held) = await store.ResumeAsync(cts.Token).ConfigureAwait(false);
 					store.LastError = null;
+					_compare = null;
+					var (pushed, held) = await store.ResumeAsync(cts.Token).ConfigureAwait(false);
 					_account = store.Session.Cm.PersonaName is { Length: > 0 } p ? p : creds.PersonaName ?? creds.AccountName;
 					PortHooks.SteamId = creds.SteamId;
 					Log($"back online: uploaded {pushed} change(s), {held} file(s) newer in Steam Cloud");
 					await OnMain(() => Toast(held > 0
 						? "Back online. Newer saves from Steam Cloud will load when you're on the main menu."
+						: !store.ProgressVerified ? "Back online. Check progress in the Steam Cloud panel."
 						: pushed > 0 ? $"Back online. Synced {pushed} save file(s) to Steam Cloud." : "Back online. Steam Cloud is up to date.", 4)).ConfigureAwait(false);
 					if (held > 0 && Interlocked.Exchange(ref _pullingHeld, 1) == 0)
 						_ = Task.Run(() => PullHeldAtMainMenu(store));
@@ -359,9 +369,11 @@ static class PortCloud
 				}
 				catch (Exception e)
 				{
-					store.LastError = e.Message;
-					Log($"still offline ({e.Message}); retrying in {Math.Min(delay * 2, 60)}s");
+					store.LastError = Failure(store, e);
+					store.Session?.Cm.Disconnect();
+					Log($"still offline ({store.LastError}), retrying in {Math.Min(delay * 2, 60)}s");
 				}
+				finally { Transfers.Release(); }
 			}
 		}
 		finally
@@ -384,22 +396,30 @@ static class PortCloud
 		}
 	}
 
+	static bool MenuReady() => NGame.Instance?.MainMenu != null && !_syncing && _busy.Length == 0;
+
 	static async Task PullHeldLoop(PortCloudStore store)
 	{
 		while (store.HeldCount > 0 && store.Online)
 		{
-			if (await OnMain(() => NGame.Instance?.MainMenu != null && !_syncing && _busy.Length == 0).ConfigureAwait(false))
+			if (await OnMain(MenuReady).ConfigureAwait(false) && Transfers.Wait(0))
 			{
 				try
 				{
 					using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-					int changed = await store.PullHeldAsync(cts.Token).ConfigureAwait(false);
-					if (changed > 0)
-						await OnMain(() =>
+					await store.PullHeldAsync(commit => OnMain(() =>
+					{
+						if (!MenuReady()) return 0;
+						int changed = commit();
+						if (changed > 0)
 						{
+							store.LastError = null;
+							_compare = null;
 							ReloadGameData();
-							Toast($"Loaded {changed} newer save file(s) from Steam Cloud.", 4);
-						}).ConfigureAwait(false);
+							Toast(store.ProgressVerified ? $"Loaded {changed} save file(s) from Steam Cloud." : "Check progress in the Steam Cloud panel.", 4);
+						}
+						return changed;
+					}), cts.Token).ConfigureAwait(false);
 				}
 				catch (Exception e)
 				{
@@ -407,6 +427,7 @@ static class PortCloud
 					Log("pulling newer saves failed: " + e.Message);
 					if (!store.Online) return; // offline again: reconnecting resumes (and holds) again
 				}
+				finally { Transfers.Release(); }
 			}
 			await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
 		}
@@ -444,7 +465,10 @@ static class PortCloud
 			["reconnecting"] = _reconnecting == 1,
 			["cloud_files"] = store?.CloudFileCount ?? 0,
 			["last_error"] = store?.LastError ?? "",
-			["can_transfer"] = store != null && _account != null && !_syncing && _busy.Length == 0,
+			["progress_verified"] = store?.ProgressVerified ?? false,
+			["profile_slot"] = store?.LoadedSlot ?? 0,
+			["can_push"] = store?.CanPush ?? false,
+			["can_transfer"] = store != null && _account != null && !_syncing && _busy.Length == 0 && Transfers.CurrentCount != 0,
 		};
 		if (_compare is { } c)
 			d["compare"] = new Godot.Collections.Dictionary
@@ -459,6 +483,7 @@ static class PortCloud
 	static bool StartAction(string action)
 	{
 		if (Store == null || _syncing || _busy.Length > 0 || action is not ("check" or "pull" or "push")) return false;
+		if ((action == "push" && !Store.CanPush) || !Transfers.Wait(0)) return false;
 		if (action == "check") _result = "";
 		_busy = action switch { "pull" => "Pulling from Steam Cloud…", "push" => "Pushing to Steam Cloud…", _ => "Checking Steam Cloud…" };
 		_ = RunAction(Store, action);
@@ -491,7 +516,11 @@ static class PortCloud
 					int changed = action == "pull"
 						? await Task.Run(() => store.PullAllAsync(progress, cts.Token))
 						: await Task.Run(() => store.PushAllAsync(progress, cts.Token));
-					if (action == "pull" && changed > 0) ReloadGameData();
+					if (action == "pull")
+					{
+						ReloadGameData();
+						if (!store.ProgressVerified) { _result = store.LastError ?? "Progress not verified."; return; }
+					}
 					_result = changed == 0 ? "Already identical to Steam Cloud. Nothing to change."
 						: action == "pull" ? $"Pulled {changed} file(s) from Steam Cloud. Your previous iPhone saves were backed up on this iPhone."
 						: $"Pushed {changed} file(s) to Steam Cloud. The Steam Cloud saves it replaced were backed up on this iPhone.";
@@ -504,12 +533,13 @@ static class PortCloud
 			_busy = "Checking Steam Cloud…";
 			_compare = await Task.Run(() => store.CompareAsync(cts.Token));
 			_compareUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-			store.LastError = null;
+			if (store.CanPush) store.LastError = null;
 		}
 		catch (SteamException e) when (e.IsAuthFailure)
 		{
 			Log("manual " + action + ": sign-in rejected: " + e.Message);
 			Credentials.Clear();
+			store.Session?.Cm.Dispose();
 			store.Session = null;
 			store.Online = false;
 			_account = null;
@@ -524,6 +554,7 @@ static class PortCloud
 		finally
 		{
 			_busy = "";
+			Transfers.Release();
 		}
 	}
 

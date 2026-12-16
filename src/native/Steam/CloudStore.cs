@@ -26,6 +26,8 @@ sealed class SteamSession
 	// Testing: while this returns true, Steam is treated as unreachable (see PortCloud.OfflineFlag).
 	public static Func<bool>? SimulateOffline;
 
+	public volatile string Stage = "Connecting to Steam";
+
 	public SteamSession(Credentials creds) => Creds = creds;
 
 	public async Task<SteamCm> EnsureAsync(CancellationToken ct = default)
@@ -35,7 +37,6 @@ sealed class SteamSession
 			Cm.Disconnect();
 			throw new IOException("offline (simulated)");
 		}
-		if (Cm.IsLoggedOn) return Cm;
 		await _lock.WaitAsync(ct).ConfigureAwait(false);
 		try
 		{
@@ -44,10 +45,17 @@ sealed class SteamSession
 				if (Cm.IsLoggedOn) return Cm;
 				try
 				{
+					Stage = "Connecting to Steam";
 					await Cm.ConnectAsync(ct).ConfigureAwait(false);
+					Stage = "Signing in to Steam";
 					await Cm.LogOnAsync(Creds.AccountName, Creds.RefreshToken, Creds.MachineId, Credentials.DeviceName, ct).ConfigureAwait(false);
+					if (Cm.SteamId == 0 || (Creds.SteamId != 0 && Creds.SteamId != Cm.SteamId))
+					{
+						Cm.Disconnect();
+						throw new InvalidDataException("Steam signed in to a different account.");
+					}
 					Creds.SteamId = Cm.SteamId;
-					PortCloud.Log($"logged on as {Creds.AccountName} ({Cm.SteamId})");
+					PortCloud.Log("logged on");
 					return Cm;
 				}
 				catch (SteamException e) when (!e.IsAuthFailure && attempt < 2)
@@ -66,7 +74,7 @@ sealed class SteamSession
 // ICloudSaveStore backed by Steam Cloud (Cloud.* unified messages). Cloud metadata is cached after one
 // enumeration; writes upload in the background. A per-file "last synced" state lets the next launch push
 // changes that never reached Steam (offline play) instead of the game's cloud-wins sync discarding them.
-sealed class PortCloudStore : ICloudSaveStore
+sealed partial class PortCloudStore : ICloudSaveStore
 {
 	static readonly Regex Scope = new(@"^(profile\.save|profile[1-3]/saves/(progress|prefs|current_run|current_run_mp)\.save|profile[1-3]/saves/history/[^/]+\.run)$");
 
@@ -74,12 +82,13 @@ sealed class PortCloudStore : ICloudSaveStore
 	readonly string _rootId;     // its user:// path; iOS moves the app container (and _root) on every reinstall
 	readonly string _stateDir;   // absolute path of user://port_cloud
 	readonly object _lock = new();
+	readonly object _stateWrite = new();
 	readonly Dictionary<string, CloudFile> _cloud = new(StringComparer.Ordinal);
 	readonly Dictionary<string, byte[]> _prefetched = new(StringComparer.Ordinal);
 	Dictionary<string, long> _synced = new(StringComparer.Ordinal);
 	readonly Dictionary<string, Op> _pending = new(StringComparer.Ordinal);
 	readonly HashSet<string> _held = new(StringComparer.Ordinal); // newer in Steam Cloud after offline play: pulled at the main menu
-	bool _firstSync = true;
+	bool _firstSync = true, _differentAccount;
 	bool _workerRunning;
 	volatile bool _paused; // manual pull/push in progress: the upload worker stands down
 	int _batchDepth;
@@ -96,6 +105,9 @@ sealed class PortCloudStore : ICloudSaveStore
 	// Called (from a worker thread) when uploads fail because Steam is unreachable; Online is already false.
 	public Action<string>? ConnectionLost;
 	public int CloudFileCount { get { lock (_lock) return _cloud.Keys.Count(k => Scope.IsMatch(k)); } }
+	// The stock first-upload check requires profile.save. A single-slot player may
+	// have permanent progress without ever changing the active profile.
+	public bool NeedsInitialUpload => _firstSync && !HasCloudFiles() && HasSlots(LocalScope().Keys);
 
 	sealed record Op(string Path, byte[]? Data, long Ts, long? PrevCloudTs);
 
@@ -117,6 +129,7 @@ sealed class PortCloudStore : ICloudSaveStore
 	public async Task GoOnlineAsync(CancellationToken ct)
 	{
 		var cm = await Session!.EnsureAsync(ct).ConfigureAwait(false);
+		Session.Stage = "Listing Steam Cloud saves";
 		var files = await SteamApi.EnumerateAsync(cm, ct).ConfigureAwait(false);
 		lock (_lock)
 		{
@@ -124,6 +137,8 @@ sealed class PortCloudStore : ICloudSaveStore
 			foreach (var f in files) _cloud[f.Name] = f;
 		}
 		LoadState();
+		CheckAccount();
+		Session.Stage = "Synchronizing Steam Cloud files";
 		PortCloud.Log($"cloud has {files.Count} files ({files.Count(f => Scope.IsMatch(f.Name))} save files); " +
 			(_firstSync ? "first sync for this account: Steam Cloud is authoritative" : $"{_synced.Count} files tracked"));
 	}
@@ -158,16 +173,19 @@ sealed class PortCloudStore : ICloudSaveStore
 	// Pushes local changes made since the last successful sync, so the game's cloud-wins sync keeps them.
 	public async Task ReconcileAsync(CancellationToken ct)
 	{
-		if (_firstSync) return;
 		var local = LocalScope();
 		Dictionary<string, CloudFile> cloud;
 		lock (_lock) cloud = new Dictionary<string, CloudFile>(_cloud);
+		ExpectLoad();
+		await SyncProgressAsync(cloud, inGame: false, ct).ConfigureAwait(false);
+		if (_firstSync) return;
 		var paths = new HashSet<string>(local.Keys, StringComparer.Ordinal);
 		paths.UnionWith(_synced.Keys);
 		paths.UnionWith(cloud.Keys.Where(k => Scope.IsMatch(k)));
 		int pushed = 0, deleted = 0, conflicts = 0;
 		foreach (var path in paths.OrderBy(p => p, StringComparer.Ordinal))
 		{
+			if (IsProgress(path)) continue;
 			long? l = local.TryGetValue(path, out var lv) ? lv : null;
 			long? s = _synced.TryGetValue(path, out var sv) ? sv : null;
 			long? c = cloud.TryGetValue(path, out var cf) ? cf.Timestamp : null;
@@ -232,7 +250,7 @@ sealed class PortCloudStore : ICloudSaveStore
 	long? LocalTs(string path) => File.Exists(Abs(path)) ? new DateTimeOffset(File.GetLastWriteTimeUtc(Abs(path))).ToUnixTimeSeconds() : null;
 
 	// Back online in a session that started (or went) offline, after GoOnlineAsync: pushes what changed here since
-	// the last sync. A file that also changed in Steam Cloud goes to the newer side; the other copy is backed up.
+	// the last sync. Steam wins progress conflicts. Other files use the newer copy.
 	// Files newer in Steam Cloud can't replace what the game holds in memory mid-run: they are "held" (not
 	// uploaded over) and PullHeldAsync loads them at the main menu. The local files are the source of truth for
 	// what to upload, so uploads queued while offline are dropped. Returns (uploaded or deleted, held).
@@ -249,10 +267,11 @@ sealed class PortCloudStore : ICloudSaveStore
 		var paths = new HashSet<string>(local.Keys, StringComparer.Ordinal);
 		paths.UnionWith(_synced.Keys);
 		paths.UnionWith(cloud.Keys.Where(k => Scope.IsMatch(k)));
-		int pushed = 0;
+		int pushed = await SyncProgressAsync(cloud, inGame: true, ct).ConfigureAwait(false);
 		var cm = await Session!.EnsureAsync(ct).ConfigureAwait(false);
 		foreach (var path in paths.OrderBy(p => p, StringComparer.Ordinal))
 		{
+			if (IsProgress(path)) continue;
 			long? l = local.TryGetValue(path, out var lv) ? lv : null;
 			long? s = _synced.TryGetValue(path, out var sv) ? sv : null;
 			long? c = cloud.TryGetValue(path, out var cf) ? cf.Timestamp : null;
@@ -308,7 +327,7 @@ sealed class PortCloudStore : ICloudSaveStore
 		int held = HeldCount;
 		if (!_firstSync || held == 0) _firstSync = false;
 		SaveState();
-		if (held == 0) Interlocked.Exchange(ref LastSyncUnix, Now());
+		if (held == 0) VerifyLoadedProgress();
 		Online = true;
 		Kick();
 		return (pushed, held);
@@ -316,43 +335,50 @@ sealed class PortCloudStore : ICloudSaveStore
 
 	// Loads the held files (see ResumeAsync) from Steam Cloud; local copies are backed up first. The caller reloads the
 	// game's save data afterwards. Returns the number of files changed here.
-	public async Task<int> PullHeldAsync(CancellationToken ct)
+	public async Task<int> PullHeldAsync(Func<Func<int>, Task<int>> applyAtMenu, CancellationToken ct)
 	{
-		List<string> paths;
-		lock (_lock) paths = _held.ToList();
-		if (paths.Count == 0) return 0;
+		string[] paths;
+		lock (_lock) paths = _held.ToArray();
+		if (paths.Length == 0) return 0;
 		var cloud = await RefreshCloudAsync(ct).ConfigureAwait(false);
+		CheckListing(cloud);
 		var cm = await Session!.EnsureAsync(ct).ConfigureAwait(false);
-		var backup = NewBackupDir("before-pull");
-		int changed = 0;
+		var data = new Dictionary<string, byte[]>();
 		foreach (var path in paths)
 		{
-			lock (_lock)
-				if (!_held.Contains(path)) continue; // the game saved it in the meantime: that newer copy was uploaded
-			var abs = Abs(path);
-			if (File.Exists(abs)) WriteBackup(backup, path, File.ReadAllBytes(abs));
-			if (cloud.TryGetValue(path, out var c))
-			{
-				var bytes = await SteamApi.DownloadAsync(cm, path, ct).ConfigureAwait(false);
-				Directory.CreateDirectory(Path.GetDirectoryName(abs)!);
-				File.WriteAllBytes(abs + ".port_tmp", bytes);
-				File.Move(abs + ".port_tmp", abs, true);
-				SetLocalTs(path, c.Timestamp);
-				lock (_lock) _synced[path] = c.Timestamp;
-			}
-			else if (File.Exists(abs))
-			{
-				File.Delete(abs);
-				lock (_lock) _synced.Remove(path);
-			}
-			lock (_lock) _held.Remove(path);
-			changed++;
+			if (!cloud.TryGetValue(path, out var file)) continue;
+			var bytes = await SteamApi.DownloadAsync(cm, path, ct).ConfigureAwait(false);
+			file.Sha = Validate(file, bytes);
+			data[path] = bytes;
 		}
-		lock (_lock) _firstSync = false;
-		SaveState();
-		if (HeldCount == 0 && PendingCount == 0) Interlocked.Exchange(ref LastSyncUnix, Now());
-		PortCloud.Log($"pulled {changed} file(s) that were newer in Steam Cloud");
-		return changed;
+		ct.ThrowIfCancellationRequested();
+		CheckSelection(cloud, data);
+		// Network I/O can outlive the main menu. Recheck on the main thread and
+		// commit/reload together, so no game save races a partially applied set.
+		return await applyAtMenu(() =>
+		{
+			string[] apply;
+			lock (_lock) apply = paths.Where(_held.Contains).ToArray();
+			if (apply.Length == 0) return 0;
+			var backup = NewBackupDir("before-pull");
+			foreach (var path in apply)
+				if (File.Exists(Abs(path))) WriteBackup(backup, path, File.ReadAllBytes(Abs(path)));
+			ExpectLoad();
+			foreach (var path in apply)
+			{
+				if (data.TryGetValue(path, out var bytes)) InstallDownload(cloud[path], bytes);
+				else
+				{
+					File.Delete(Abs(path));
+					lock (_lock) Forget(path);
+				}
+				lock (_lock) _held.Remove(path);
+			}
+			_firstSync = false;
+			SaveState();
+			PortCloud.Log($"pulled {apply.Length} file(s) that were newer in Steam Cloud");
+			return apply.Length;
+		}).ConfigureAwait(false);
 	}
 
 	void BackupConflict(string path, byte[] data, string side)
@@ -412,17 +438,18 @@ sealed class PortCloudStore : ICloudSaveStore
 			foreach (var p in paths)
 			{
 				bool hasL = local.TryGetValue(p, out var l), hasC = cloud.TryGetValue(p, out var c);
-				if (hasL && hasC && l == c!.Timestamp) _synced[p] = l;
-				else if (!hasL && !hasC) _synced.Remove(p);
+				if (hasL && hasC && l == c!.Timestamp && !IsProgress(p)) _synced[p] = l;
+				else if (!hasL && !hasC) Forget(p);
 			}
 		_firstSync = false;
-		Interlocked.Exchange(ref LastSyncUnix, Now());
 		SaveState();
 	}
 
 	void LoadState()
 	{
 		_firstSync = true;
+		_differentAccount = false;
+		_hashes.Clear();
 		_synced = new Dictionary<string, long>(StringComparer.Ordinal);
 		try
 		{
@@ -431,25 +458,44 @@ sealed class PortCloudStore : ICloudSaveStore
 			var root = doc.RootElement;
 			var savedRoot = root.GetProperty("root").GetString() ?? "";
 			bool sameRoot = savedRoot == _rootId || savedRoot.EndsWith("/Documents/" + _rootId.Replace("user://", ""), StringComparison.Ordinal); // pre-fix absolute path
-			if (root.GetProperty("steamId").GetString() != Session!.Creds.SteamId.ToString() || !sameRoot) return;
+			_differentAccount = root.GetProperty("steamId").GetString() != Session!.Creds.SteamId.ToString();
+			if (_differentAccount || !sameRoot) return;
+			if (root.TryGetProperty("progressHashes", out var hashes))
+				foreach (var p in hashes.EnumerateObject())
+					if (IsProgress(p.Name) && p.Value.GetString() is { Length: 40 } sha) _hashes[p.Name] = sha;
 			foreach (var p in root.GetProperty("files").EnumerateObject()) _synced[p.Name] = p.Value.GetInt64();
 			_firstSync = false;
 		}
-		catch (Exception e) { PortCloud.Log("state load failed (treating as first sync): " + e.Message); }
+		catch (Exception e) { _hashes.Clear(); _synced.Clear(); PortCloud.Log("state load failed (treating as first sync): " + e.Message); }
 	}
 
 	void SaveState()
 	{
+		lock (_stateWrite) WriteState();
+	}
+
+	void WriteState()
+	{
 		try
 		{
 			Dictionary<string, long> copy;
-			lock (_lock) copy = new Dictionary<string, long>(_synced);
+			Dictionary<string, string> hashes;
+			lock (_lock)
+			{
+				copy = new Dictionary<string, long>(_synced);
+				// Until the game accepts the file, never persist a baseline that could
+				// make a fallback/default save look like an offline unlock next launch.
+				hashes = _awaitingLoad ? new() : new Dictionary<string, string>(_hashes);
+			}
 			using var ms = new MemoryStream();
 			using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
 			{
 				w.WriteStartObject();
 				w.WriteString("steamId", Session?.Creds.SteamId.ToString() ?? "");
 				w.WriteString("root", _rootId);
+				w.WriteStartObject("progressHashes");
+				foreach (var pair in hashes) w.WriteString(pair.Key, pair.Value);
+				w.WriteEndObject();
 				w.WriteStartObject("files");
 				foreach (var kv in copy.OrderBy(k => k.Key, StringComparer.Ordinal)) w.WriteNumber(kv.Key, kv.Value);
 				w.WriteEndObject();
@@ -469,7 +515,7 @@ sealed class PortCloudStore : ICloudSaveStore
 		lock (_lock)
 		{
 			_pending[op.Path] = op;
-			if (!Online || _paused || _workerRunning) return;
+			if (!Online || _paused || _awaitingLoad || _workerRunning) return;
 			_workerRunning = true;
 		}
 		_ = Task.Run(Worker);
@@ -479,7 +525,7 @@ sealed class PortCloudStore : ICloudSaveStore
 	{
 		lock (_lock)
 		{
-			if (!Online || _paused || _workerRunning || _pending.Count == 0) return;
+			if (!Online || _paused || _awaitingLoad || _workerRunning || _pending.Count == 0) return;
 			_workerRunning = true;
 		}
 		_ = Task.Run(Worker);
@@ -496,7 +542,7 @@ sealed class PortCloudStore : ICloudSaveStore
 			List<Op> ops;
 			lock (_lock)
 			{
-				if (_pending.Count == 0 || !Online || _paused) { _workerRunning = false; return; }
+				if (_pending.Count == 0 || !Online || _paused || _awaitingLoad) { _workerRunning = false; return; }
 				ops = _pending.Values.ToList();
 				_pending.Clear();
 				_inFlight = ops.Count;
@@ -504,7 +550,10 @@ sealed class PortCloudStore : ICloudSaveStore
 			var remaining = new List<Op>(ops);
 			try
 			{
-				var cm = await Session!.EnsureAsync().ConfigureAwait(false);
+				// A new session must enumerate Steam and reconcile before uploading queued
+				// progress. A stale connection can otherwise bypass the offline conflict check.
+				if (!Session!.Cm.IsLoggedOn) throw new IOException("Steam session disconnected");
+				var cm = await Session.EnsureAsync().ConfigureAwait(false);
 				ulong batch = 0;
 				try
 				{
@@ -522,6 +571,7 @@ sealed class PortCloudStore : ICloudSaveStore
 					catch (SteamException e) when (e.Result != 3 && !e.IsAuthFailure)
 					{
 						allOk = false;
+						LastError = "Steam rejected a save upload: " + e.Message;
 						PortCloud.Log($"cloud {(op.Data == null ? "delete" : "upload")} of {op.Path} rejected: {e.Message}");
 					}
 					remaining.Remove(op);
@@ -531,7 +581,7 @@ sealed class PortCloudStore : ICloudSaveStore
 					try { await SteamApi.CompleteBatchAsync(cm, batch, allOk).ConfigureAwait(false); }
 					catch (Exception e) { PortCloud.Log("completing upload batch failed: " + e.Message); }
 				SaveState();
-				if (allOk && PendingCount == 0) Interlocked.Exchange(ref LastSyncUnix, Now());
+				if (allOk && ProgressVerified && HeldCount == 0 && PendingCount == 0) Interlocked.Exchange(ref LastSyncUnix, Now());
 				backoff = 0;
 			}
 			catch (Exception e)
@@ -578,7 +628,11 @@ sealed class PortCloudStore : ICloudSaveStore
 	async Task Perform(SteamCm cm, Op op, ulong batch)
 	{
 		bool held;
-		lock (_lock) held = _held.Remove(op.Path);
+		lock (_lock)
+		{
+			if (IsProgress(op.Path) && _held.Contains(op.Path)) return;
+			held = _held.Remove(op.Path);
+		}
 		if (held)
 		{
 			// Newer in Steam Cloud, but the game just saved this file again, so this copy is now the newest: keep the
@@ -589,10 +643,11 @@ sealed class PortCloudStore : ICloudSaveStore
 		if (op.Data == null)
 		{
 			await SteamApi.DeleteAsync(cm, op.Path, batch).ConfigureAwait(false);
-			lock (_lock) _synced.Remove(op.Path);
+			lock (_lock) Forget(op.Path);
 			PortCloud.Log($"deleted {op.Path} from Steam Cloud");
 			return;
 		}
+		string? sha = IsProgress(op.Path) ? Sha(op.Data) : null;
 		bool uploaded = await SteamApi.UploadAsync(cm, op.Path, op.Data, op.Ts, batch).ConfigureAwait(false);
 		lock (_lock)
 		{
@@ -605,11 +660,11 @@ sealed class PortCloudStore : ICloudSaveStore
 					try { File.SetLastWriteTimeUtc(Abs(op.Path), DateTimeOffset.FromUnixTimeSeconds(prev).UtcDateTime); } catch { }
 					_cloud[op.Path] = new CloudFile { Name = op.Path, Timestamp = prev, Size = op.Data.Length };
 				}
-				_synced[op.Path] = prev;
+				Track(op.Path, prev, sha);
 			}
 			else
 			{
-				_synced[op.Path] = op.Ts;
+				Track(op.Path, op.Ts, sha);
 			}
 		}
 		PortCloud.Log($"uploaded {op.Path} ({op.Data.Length} bytes){(uploaded ? "" : " (unchanged)")}");
@@ -636,15 +691,18 @@ sealed class PortCloudStore : ICloudSaveStore
 	async Task<Dictionary<string, CloudFile>> RefreshCloudAsync(CancellationToken ct)
 	{
 		var cm = await Session!.EnsureAsync(ct).ConfigureAwait(false);
+		Session.Stage = "Listing Steam Cloud saves";
 		var files = await SteamApi.EnumerateAsync(cm, ct).ConfigureAwait(false);
 		lock (_lock)
 		{
 			_cloud.Clear();
 			foreach (var f in files) _cloud[f.Name] = f;
-			foreach (var op in _pending.Values) // writes not uploaded yet stay visible to the game
-				if (op.Data != null) _cloud[op.Path] = new CloudFile { Name = op.Path, Timestamp = op.Ts, Size = op.Data.Length };
-				else _cloud.Remove(op.Path);
+			if (!_paused) // keep queued writes visible during a check
+				foreach (var op in _pending.Values)
+					if (op.Data != null) _cloud[op.Path] = new CloudFile { Name = op.Path, Timestamp = op.Ts, Size = op.Data.Length };
+					else _cloud.Remove(op.Path);
 			if (_synced.Count == 0 && _firstSync) LoadState();
+			CheckAccount();
 		}
 		return files.Where(f => Scope.IsMatch(f.Name)).ToDictionary(f => f.Name, StringComparer.Ordinal);
 	}
@@ -664,27 +722,35 @@ sealed class PortCloudStore : ICloudSaveStore
 			if (!hasC) { r.OnlyHere++; continue; }
 			bool localChanged = !synced.TryGetValue(path, out var s) || l.Ts != s;
 			bool cloudChanged = !synced.TryGetValue(path, out var s2) || c!.Timestamp != s2;
+			if (IsProgress(path))
+			{
+				string? baseline;
+				lock (_lock) _hashes.TryGetValue(path, out baseline);
+				localChanged = !SameSha(baseline, l.Sha);
+				cloudChanged = baseline == null || !SameSha(c!.Sha, baseline);
+			}
 			if (localChanged && cloudChanged) r.BothChanged++;
 			else if (cloudChanged) r.NewerOnSteam++;
 			else r.NotUploaded++;
 		}
-		if (r.UpToDate && PendingCount == 0) Interlocked.Exchange(ref LastSyncUnix, Now());
+		if (r.UpToDate && ProgressVerified && PendingCount == 0 && HeldCount == 0) Interlocked.Exchange(ref LastSyncUnix, Now());
 		PortCloud.Log($"compare: same {r.Same}, newer on Steam {r.NewerOnSteam}, not uploaded {r.NotUploaded}, both {r.BothChanged}, only Steam {r.OnlyOnSteam}, only here {r.OnlyHere}");
 		return r;
 	}
 
-	// Stops background uploads and waits for the current batch; queued uploads are dropped because the manual
-	// pull/push replaces them.
+	// A failed manual transfer must not silently discard unsent saves. Drop the
+	// replaced queue only when the explicit transfer commits.
 	public async Task PauseUploadsAsync()
 	{
 		_paused = true;
 		for (int i = 0; i < 300; i++)
 		{
 			lock (_lock)
-				if (!_workerRunning) { _pending.Clear(); return; }
+				if (!_workerRunning) return;
 			await Task.Delay(100).ConfigureAwait(false);
 		}
-		lock (_lock) _pending.Clear();
+		_paused = false;
+		throw new TimeoutException("Timed out waiting for the current Steam upload.");
 	}
 
 	public void ResumeUploads()
@@ -699,7 +765,7 @@ sealed class PortCloudStore : ICloudSaveStore
 		Directory.CreateDirectory(root);
 		foreach (var old in Directory.GetDirectories(root).OrderByDescending(d => d, StringComparer.Ordinal).Skip(4))
 			try { Directory.Delete(old, true); } catch { }
-		var dir = Path.Combine(root, $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{label}");
+		var dir = Path.Combine(root, $"{DateTime.UtcNow:yyyyMMdd-HHmmss-fffffff}-{label}");
 		Directory.CreateDirectory(dir);
 		return dir;
 	}
@@ -718,8 +784,11 @@ sealed class PortCloudStore : ICloudSaveStore
 	{
 		var cloud = await RefreshCloudAsync(ct).ConfigureAwait(false);
 		var local = LocalWithSha();
+		CheckListing(cloud);
 		var download = cloud.Values.Where(c => !(local.TryGetValue(c.Name, out var l) && SameSha(c.Sha, l.Sha))).Select(c => c.Name).ToList();
 		var delete = local.Keys.Where(p => !cloud.ContainsKey(p)).ToList();
+		if (delete.Any(IsProgress) && !HasSlots(cloud.Keys))
+			throw new InvalidDataException("No Steam progress found. Local progress was kept.");
 		if (download.Count + delete.Count > 0)
 		{
 			var backup = NewBackupDir("before-pull");
@@ -732,10 +801,14 @@ sealed class PortCloudStore : ICloudSaveStore
 		await Parallel.ForEachAsync(download, new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = ct }, async (name, token) =>
 		{
 			var bytes = await SteamApi.DownloadAsync(cm, name, token).ConfigureAwait(false);
+			cloud[name].Sha = Validate(cloud[name], bytes);
 			lock (data) data[name] = bytes;
 			progress(Interlocked.Increment(ref done), download.Count);
 		}).ConfigureAwait(false);
 		// Everything downloaded: only now touch local files.
+		ct.ThrowIfCancellationRequested();
+		CheckSelection(cloud, data);
+		ExpectLoad();
 		foreach (var (name, bytes) in data)
 		{
 			var abs = Abs(name);
@@ -754,13 +827,14 @@ sealed class PortCloudStore : ICloudSaveStore
 			foreach (var c in cloud.Values)
 			{
 				SetLocalTs(c.Name, c.Timestamp);
-				_synced[c.Name] = c.Timestamp;
+				Track(c.Name, c.Timestamp, c.Sha);
 			}
-			foreach (var p in delete) _synced.Remove(p);
+			foreach (var p in delete) Forget(p);
+			_held.Clear();
+			_pending.Clear();
 			_firstSync = false;
 		}
 		SaveState();
-		Interlocked.Exchange(ref LastSyncUnix, Now());
 		Online = true;
 		PortCloud.Log($"pull: {data.Count} downloaded, {delete.Count} deleted, {cloud.Count - data.Count} already identical");
 		return data.Count + delete.Count;
@@ -771,6 +845,8 @@ sealed class PortCloudStore : ICloudSaveStore
 	{
 		var cloud = await RefreshCloudAsync(ct).ConfigureAwait(false);
 		var local = LocalWithSha();
+		if (!CanPush || (!HasSlots(local.Keys) && HasSlots(cloud.Keys)))
+			throw new InvalidDataException("Verify local progress before uploading to Steam.");
 		var upload = local.Keys.Where(p => !(cloud.TryGetValue(p, out var c) && SameSha(c.Sha, local[p].Sha))).ToList();
 		var delete = cloud.Keys.Where(p => !local.ContainsKey(p)).ToList();
 		var cm = await Session!.EnsureAsync(ct).ConfigureAwait(false);
@@ -800,14 +876,14 @@ sealed class PortCloudStore : ICloudSaveStore
 				{
 					if (!uploaded && cloud.TryGetValue(p, out var c)) { SetLocalTs(p, c.Timestamp); ts = c.Timestamp; }
 					_cloud[p] = new CloudFile { Name = p, Timestamp = ts, Size = bytes.Length, Sha = local[p].Sha };
-					_synced[p] = ts;
+					Track(p, ts, local[p].Sha);
 				}
 				progress(++done, total);
 			}
 			foreach (var p in delete)
 			{
 				await SteamApi.DeleteAsync(cm, p, batch, ct).ConfigureAwait(false);
-				lock (_lock) { _cloud.Remove(p); _synced.Remove(p); }
+				lock (_lock) { _cloud.Remove(p); Forget(p); }
 				progress(++done, total);
 			}
 			ok = true;
@@ -825,12 +901,14 @@ sealed class PortCloudStore : ICloudSaveStore
 			{
 				// Already identical: line local timestamps up with Steam's so the next launch sees no change.
 				SetLocalTs(p, cloud[p].Timestamp);
-				_synced[p] = cloud[p].Timestamp;
+				Track(p, cloud[p].Timestamp, local[p].Sha);
 			}
 			_firstSync = false;
+			_held.Clear();
+			_pending.Clear();
 		}
 		SaveState();
-		Interlocked.Exchange(ref LastSyncUnix, Now());
+		if (ProgressVerified) Interlocked.Exchange(ref LastSyncUnix, Now());
 		Online = true;
 		PortCloud.Log($"push: {upload.Count} uploaded, {delete.Count} deleted, {local.Count - upload.Count} already identical");
 		return total;
@@ -862,6 +940,7 @@ sealed class PortCloudStore : ICloudSaveStore
 		long? prev;
 		lock (_lock)
 		{
+			if (IsProgress(path) && (!Online || _held.Contains(path))) return;
 			prev = _cloud.TryGetValue(path, out var old) ? old.Timestamp : null;
 			_cloud[path] = new CloudFile { Name = path, Timestamp = ts, Size = content.Length };
 		}
@@ -878,13 +957,18 @@ sealed class PortCloudStore : ICloudSaveStore
 	{
 		path = Canon(path);
 		bool existed;
-		lock (_lock) existed = _cloud.Remove(path);
+		lock (_lock)
+		{
+			if (IsProgress(path) && (!Online || _held.Contains(path))) return;
+			existed = _cloud.Remove(path);
+		}
 		if (existed) Enqueue(new Op(path, null, Now(), null));
 	}
 
 	public void RenameFile(string sourcePath, string destinationPath)
 	{
 		var dst = Canon(destinationPath);
+		lock (_lock) if (IsProgress(dst) && (!Online || _held.Contains(dst))) return;
 		var abs = Abs(dst);
 		if (File.Exists(abs))
 		{

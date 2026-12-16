@@ -96,11 +96,13 @@ public static class SteamApi
 			foreach (var f in r.Ms(1))
 			{
 				n++;
-				if (f.S(3) is { Length: > 0 } name)
-					files.Add(new CloudFile { Name = name, Timestamp = (long)f.U(4), Size = (int)f.U(5), Sha = f.S(10) });
+				if (f.S(3) is not { Length: > 0 } name)
+					throw new IOException("Incomplete Steam Cloud file listing.");
+				files.Add(new CloudFile { Name = name, Timestamp = (long)f.U(4), Size = (int)f.U(5), Sha = f.S(10) });
 			}
 			start += (uint)n;
-			if (n == 0 || start >= r.U(2)) break;
+			if (start >= r.U(2)) break;
+			if (n == 0) throw new IOException("Incomplete Steam Cloud file listing.");
 		}
 		return files;
 	}
@@ -126,6 +128,10 @@ public static class SteamApi
 			await es.CopyToAsync(outMs, ct).ConfigureAwait(false);
 			data = outMs.ToArray();
 		}
+		if (rawSize != 0 && rawSize != data.Length)
+			throw new InvalidDataException($"Steam download size mismatch: {name}");
+		if (r.Bytes(4) is { Length: 20 } sha && !SHA1.HashData(data).AsSpan().SequenceEqual(sha))
+			throw new InvalidDataException($"Steam download checksum mismatch: {name}");
 		return data;
 	}
 
