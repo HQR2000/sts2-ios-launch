@@ -21,7 +21,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Unlocks;
 using MegaCrit.Sts2.Port;
-#if STS2_V0113
+#if STS2_V0111 || STS2_V0113
 using LobbyPlayer = MegaCrit.Sts2.Core.Entities.Multiplayer.StartRunLobbyPlayer;
 #endif
 
@@ -373,9 +373,12 @@ static class PortMp
 				{
 					id = 1001UL + (ulong)slot, slotId = slot, character = character, unlockState = new SerializableUnlockState(),
 #if STS2_V0113
-					maxStandardAscension = 3 * slot, maxBlitzAscension = slot, isRotatingDread = slot % 3 == 0, isModded = false,
+					maxStandardAscension = 3 * slot, maxBlitzAscension = slot, isRotatingDread = slot % 3 == 0,
 #else
 					maxMultiplayerAscensionUnlocked = 3 * slot,
+#endif
+#if STS2_V0111 || STS2_V0113
+					isModded = slot % 3 == 1,
 #endif
 					isReady = slot % 2 == 1,
 				};
@@ -387,10 +390,13 @@ static class PortMp
 				q.Deserialize(reader);
 #if STS2_V0113
 				int pAsc = p.maxStandardAscension, qAsc = q.maxStandardAscension;
-				bool same = q.maxBlitzAscension == p.maxBlitzAscension && q.isRotatingDread == p.isRotatingDread && q.isModded == p.isModded;
+				bool same = q.maxBlitzAscension == p.maxBlitzAscension && q.isRotatingDread == p.isRotatingDread;
 #else
 				int pAsc = p.maxMultiplayerAscensionUnlocked, qAsc = q.maxMultiplayerAscensionUnlocked;
 				bool same = true;
+#endif
+#if STS2_V0111 || STS2_V0113
+				same &= q.isModded == p.isModded;
 #endif
 				if (q.id != p.id || q.slotId != p.slotId || qAsc != pAsc || !same || q.isReady != p.isReady || q.character != p.character)
 					throw new Exception($"slot {slot} read back as slot {q.slotId}, ascension {qAsc}");
@@ -405,9 +411,11 @@ static class PortMp
 					vanilla.WriteInt(p.maxStandardAscension, 8);
 					vanilla.WriteInt(p.maxBlitzAscension, 8);
 					vanilla.WriteBool(p.isRotatingDread);
-					vanilla.WriteBool(p.isModded);
 #else
 					vanilla.WriteInt(p.maxMultiplayerAscensionUnlocked);
+#endif
+#if STS2_V0111 || STS2_V0113
+					vanilla.WriteBool(p.isModded);
 #endif
 					vanilla.WriteBool(p.isReady);
 					if (!vanilla.Buffer.AsSpan(0, vanilla.BytePosition).SequenceEqual(bytes))

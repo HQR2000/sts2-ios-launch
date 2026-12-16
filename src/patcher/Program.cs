@@ -524,14 +524,30 @@ else if (asm.Name.Name == "sts2")
 			goto treasureDone;
 		}
 		if (set == null) throw new Exception("NTreasureRoomRelicCollection._Ready changed");
-		// Next: "ldloc.0; GetChildren()" collects the multiplayer holders from the "Container" node held in local 0.
-		if (set.Next.OpCode != OpCodes.Ldloc_0) throw new Exception("NTreasureRoomRelicCollection._Ready changed");
-		var act = Generic("Action", ready.Body.Variables[0].VariableType);
+		// Replay the receiver of GetChildren(). In v0.111.1 local 0 is the enumerator,
+		// and the container moved to a field. In v0.107.1 the container is local 0.
+		var load = set.Next;
+		Instruction[] receiver;
+		TypeReference container;
+		if (load.OpCode == OpCodes.Ldloc_0)
+		{
+			container = ready.Body.Variables[0].VariableType;
+			receiver = [Instruction.Create(OpCodes.Ldloc_0)];
+		}
+		else if (load.OpCode == OpCodes.Ldarg_0 && load.Next.OpCode == OpCodes.Ldfld &&
+			load.Next.Operand is FieldReference { Name: "_relicContainer" } field &&
+			load.Next.Next.OpCode == OpCodes.Ldc_I4_0 && load.Next.Next.Next.Operand is MethodReference { Name: "GetChildren" })
+		{
+			container = field.FieldType;
+			receiver = [Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, field)];
+		}
+		else throw new Exception("NTreasureRoomRelicCollection._Ready changed");
+		var act = Generic("Action", container);
 		var hook = Field("TreasureRelicHolders", act);
-		InsertAfter(ready, set,
-			Instruction.Create(OpCodes.Ldsfld, hook), Instruction.Create(OpCodes.Brfalse, set.Next),
-			Instruction.Create(OpCodes.Ldsfld, hook), Instruction.Create(OpCodes.Ldloc_0),
-			Instruction.Create(OpCodes.Callvirt, Invoke(act, false)));
+		InsertAfter(ready, set, [
+			Instruction.Create(OpCodes.Ldsfld, hook), Instruction.Create(OpCodes.Brfalse, load),
+			Instruction.Create(OpCodes.Ldsfld, hook), ..receiver,
+			Instruction.Create(OpCodes.Callvirt, Invoke(act, false))]);
 		patched++;
 		Console.WriteLine("NTreasureRoomRelicCollection._Ready calls PortHooks.TreasureRelicHolders before collecting holders");
 	}
@@ -666,9 +682,11 @@ else
 
 asm.Write(args[1]);
 Console.WriteLine($"{patched} patches -> {args[1]}");
-// Game API generation for src/native (build.sh passes it as a compile-time symbol): v0.113.0 renamed the lobby
-// player type and moved the profile save path into a method.
-string api = module.GetType("MegaCrit.Sts2.Core.Entities.Multiplayer.StartRunLobbyPlayer") != null ? "STS2_V0113" : "STS2_V0107";
+// v0.111.1 has the renamed lobby player and the profile path method, but still
+// serializes a single 32-bit ascension before the modded flag.
+var startPlayer = module.GetType("MegaCrit.Sts2.Core.Entities.Multiplayer.StartRunLobbyPlayer");
+string api = startPlayer == null ? "STS2_V0107" :
+	startPlayer.Fields.Any(f => f.Name == "maxStandardAscension") ? "STS2_V0113" : "STS2_V0111";
 File.WriteAllText(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(args[1]))!, "game-api.txt"), api);
 Console.WriteLine("game API: " + api);
 return 0;

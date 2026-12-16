@@ -42,7 +42,15 @@ static class PortCloud
 	{
 		PortHooks.ConstructSaveManager = ConstructSaveManager;
 		PortHooks.CloudSync = CloudSync;
-		PortHooks.ProgressLoaded = result => Store?.ProgressLoaded(SaveManager.Instance.CurrentProfileId, result.Success);
+		PortHooks.ProgressLoaded = result =>
+		{
+			bool loaded = result.Success;
+#if STS2_V0111
+			// A partial recovery also reports Success. Never verify missing or discarded unlocks.
+			loaded &= result.SaveData != null && result.Status != ReadSaveStatus.RecoveredWithDataLoss;
+#endif
+			Store?.ProgressLoaded(SaveManager.Instance.CurrentProfileId, loaded);
+		};
 		SteamCm.Log = s => GD.Print(s);
 		SteamSession.SimulateOffline = () => _offlineFlagPath != null && System.IO.File.Exists(_offlineFlagPath);
 	}
