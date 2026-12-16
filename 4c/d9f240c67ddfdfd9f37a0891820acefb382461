@@ -1,0 +1,29 @@
+src/native/Steam/PortCloud.cs
+  s_ad6c8966f33373::t_893f6fe9865dc1 37-40,55-61,85-95,128-134,510-511,541-552
+  s_ad6c8966f33373::t_d17968d31a5401 109-127,135-136
+docs/ios-checks.zh-CN.md
+  s_ad6c8966f33373::t_0e4967a2e02106 30-34
+  s_ad6c8966f33373::t_f7d25fe4a1d52f 19-29,35
+src/native/Steam/ProgressSync.cs
+  s_ad6c8966f33373::t_d17968d31a5401 106-125
+src/pck/port/steam_cloud_menu.gd
+  s_ad6c8966f33373::t_893f6fe9865dc1 23,115-116,228,240-241,271-273,296,300-302,335-338,342
+tests/Progress/Program.cs
+  s_ad6c8966f33373::t_36898799d0ca5e 50-57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "4cd9f240c67ddfdfd9f37a0891820acefb382461",
+  "prompts": {},
+  "sessions": {
+    "s_ad6c8966f33373": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27db1-b00d-7831-8aff-581bf77a3a64",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "heqr <heqr@trip.com>"
+    }
+  }
+}
