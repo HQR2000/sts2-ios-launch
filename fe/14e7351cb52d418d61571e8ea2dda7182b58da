@@ -1,0 +1,22 @@
+tests/SteamCm/Program.cs
+  s_ad6c8966f33373::t_8bd8b877848a99 3,16-18,153-195,198-211
+  s_ad6c8966f33373::t_7be1286a04fc93 51-52,60,63,72,88-89,100,120,143
+src/native/Steam/Core/SteamCmConnector.cs
+  s_ad6c8966f33373::t_f7f592aa8b2d50 7,20,22-31,39-43,45-48,50-51,76-77,80-81,84-85,87-90,128-130
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "fe14e7351cb52d418d61571e8ea2dda7182b58da",
+  "prompts": {},
+  "sessions": {
+    "s_ad6c8966f33373": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27db1-b00d-7831-8aff-581bf77a3a64",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "heqr <heqr@trip.com>"
+    }
+  }
+}
