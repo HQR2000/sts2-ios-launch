@@ -1,0 +1,31 @@
+src/native/Port/PortMultiplayer.cs
+  s_ad6c8966f33373::t_2a71efe57fd75a 24,376,379-381,393,397-399,416-418
+build.sh
+  s_ad6c8966f33373::t_e226e456d9e813 5-6,159,165-166,414
+src/native/Steam/CloudStore.cs
+  s_ad6c8966f33373::t_2a71efe57fd75a 154
+src/patcher/Program.cs
+  s_ad6c8966f33373::t_2a71efe57fd75a 527-545,547-550,685-689
+src/native/Steam/PortCloud.cs
+  s_ad6c8966f33373::t_e226e456d9e813 45-53
+README.md
+  s_ad6c8966f33373::t_0ef5ce01a98b44 19-20,260-262
+src/native/sts2native.csproj
+  s_ad6c8966f33373::t_2a71efe57fd75a 8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "76bf52c519363aeb18385463a90f7e4d6b841aab",
+  "prompts": {},
+  "sessions": {
+    "s_ad6c8966f33373": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27db1-b00d-7831-8aff-581bf77a3a64",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "heqr <heqr@trip.com>"
+    }
+  }
+}
