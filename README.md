@@ -9,6 +9,8 @@ project, not affiliated with or endorsed by Mega Crit.
 > **Don't share the app or `.ipa` you build.** It contains the game, so it's yours alone. Friends should build
 > their own from this repository.
 
+See the [iPhone Duo test guide in Chinese](docs/ios-checks.zh-CN.md) for cloud recovery and frame-time checks.
+
 ## Install
 
 You need:
@@ -60,7 +62,7 @@ On a Windows PC with the game installed, open Steam, right-click **Slay the Spir
 Open **Terminal** and run:
 
 ```sh
-git clone https://github.com/FlyingViet/sts2-ios-launch.git
+git clone https://github.com/HQR2000/sts2-ios-launch.git
 cd sts2-ios-launch
 ./build.sh --install --game "/path/to/Slay the Spire 2"
 ```
@@ -111,9 +113,14 @@ your saves (or skip that).
   with your PC. Sync happens at startup and in the background while you play. A **Steam Cloud** button on the
   main menu lets you check sync status and pull or push saves by hand.
   - **Offline play:** without a connection the game starts normally and saves on the device. Once Steam is
-    reachable again, your progress uploads automatically. If another device saved something newer in the
-    meantime, it loads the next time you're on the main menu. When both changed, the newer save wins and the
-    other copy is kept as a backup on the device.
+    reachable again, phone-only changes upload automatically. If both copies of a profile or its permanent
+    progress changed, the Steam version wins. The app backs up your local copy under `port_cloud/backups`
+    and waits for the main menu before replacing progress during play. Other files use the newer copy.
+    On the first sync after upgrading from timestamp-only tracking, different progress files are treated
+    as a conflict. Back up any offline progress you want to keep before updating.
+  - **Verifying progress:** the panel shows the active profile and whether the game loaded the expected file.
+    If you see **Progress unverified**, check the account, game version and profile before using manual transfers.
+    **Push to Steam** can overwrite your PC progress. A new empty profile can remain unverified until the next launch.
 - **Multiplayer over direct IP**, on your home Wi-Fi or over [Tailscale](https://tailscale.com):
   - **Hosting:** Multiplayer → Host. A banner shows the address for others to join.
   - **Up to 6 players** when an iPhone or iPad hosts (the game's own limit is 4). Everyone needs this app;
@@ -150,6 +157,8 @@ your saves (or skip that).
   about 0.74 texels per unit, so no detail is lost, and the background takes the GPU less than half as long. This
   matters most in the Underdocks and its bosses, whose backgrounds stack around 20 full-screen shader overlays
   and as many screen-sized glows: those fights dropped to 35–60 fps on an open iPhone Duo.
+- **Fast Mode** in Settings → General speeds up supported animations. The game controls this setting
+  independently of the FPS limit. The build log records whether the patcher recognized the settings checkbox.
 - Sound and music through FMOD (they follow the silent switch).
 - **Extra custom-run modifiers** (singleplayer only), at the bottom of Singleplayer → Custom → modifiers:
   - **Supercharged:** 20 extra Energy every turn.
@@ -262,6 +271,10 @@ first shows the game has released its orientation lock, and the second shows the
   the beta), and
   iOS devices need a build of this repository from after the fix for this (October 8, 2026).
 - **The app's own log:** Files app → On My iPhone → Slay the Spire 2 → `godot.log`.
+  Run `python3 tools/analyze_log.py /path/to/godot.log` on your Mac to see Steam connection failures,
+  progress verification and the slowest touch frames by display target. The summary omits account details.
+  The original log may contain personal information.
+- **Offline regression tests** run with `bash tests/check.sh` using Python 3 and the build's .NET 9 SDK.
 
 ## Known limits
 
