@@ -21,6 +21,8 @@ static class PortFrameRate
 	public static bool Pacing = true; // false = Godot's stock behaviour (for the benchmark)
 	public static bool Adaptive = true;
 	public static int DisplayRate { get; private set; }
+	internal static readonly PortInteractionPerf Interactions = new();
+	internal static int ActiveTarget => _link != IntPtr.Zero && ObjC.ApplicationState() == 0 ? DisplayRate : 0;
 	public static int IdleFrames, FullFrames; // frames at the reduced / full rate since the last PERF summary
 	public static int TouchBusy, TweenBusy, MaxTweens; // why frames were busy (diagnostics, PERF summary)
 	public static double OldestTween; // seconds
@@ -51,7 +53,13 @@ static class PortFrameRate
 			_dirty = true;
 			Update();
 		};
-		((SceneTree)Engine.GetMainLoop()).Root.WindowInput += OnInput;
+		var root = ((SceneTree)Engine.GetMainLoop()).Root;
+		root.WindowInput += OnInput;
+		if (root.GetNodeOrNull("PortAppState") is { } relay)
+		{
+			relay.Connect("focus_lost", Callable.From(Interactions.ResetInput));
+			relay.Connect("entered_background", Callable.From(Interactions.ResetInput));
+		}
 		Update();
 	}
 
@@ -59,7 +67,12 @@ static class PortFrameRate
 	{
 		_lastInputMs = Clock.Elapsed.TotalMilliseconds;
 		if (e is InputEventScreenTouch touch)
+		{
+			Interactions.Contact(touch.Pressed);
 			_touches = Math.Max(0, _touches + (touch.Pressed ? 1 : -1));
+		}
+		else if (e is InputEventScreenDrag)
+			Interactions.Drag();
 	}
 
 	// Main thread: any running tween that will end (a moving card, a hit, a screen transition)?
@@ -120,6 +133,8 @@ static class PortFrameRate
 		if (rate < full) IdleFrames++; else FullFrames++;
 		if (link == _link && !_dirty && rate == DisplayRate)
 			return;
+		if (link != _link)
+			Interactions.ResetInput();
 		if (link != IntPtr.Zero)
 			ObjC.SetPreferredFrameRate(link, rate);
 		if (link == _link && !_dirty)

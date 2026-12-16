@@ -30,20 +30,32 @@ static class PortGcPacer
 	// Summary counters (reset by PortPerf every window).
 	public static int Paced, Full, Overflows;
 	public static double PausedMs, MaxPauseMs;
+	internal static bool PacedLastFrame { get; private set; }
 
 	static int _budgetIndex;
 	static bool _inRegion, _loggedBudget, _failed;
 	static double _lastMs = -1e9, _queueIdleSinceMs = -1;
 	static long _allocAtLast, _heapAfterFull;
 
-	internal static void Update(double now)
+	// Account for the completed interval before PortPerf closes its window. Any forced
+	// collection made by Update below belongs to the next interval.
+	internal static bool ObserveRegion()
 	{
 		if (!Enabled || _failed)
-			return;
+			return false;
 		bool inRegion = GCSettings.LatencyMode == GCLatencyMode.NoGCRegion;
-		if (_inRegion && !inRegion)
+		bool ended = _inRegion && !inRegion;
+		if (ended)
 			Overflows++; // the budget ran out (or something else collected): the runtime did a normal collection
 		_inRegion = inRegion;
+		return ended;
+	}
+
+	internal static void Update(double now)
+	{
+		PacedLastFrame = false;
+		if (!Enabled || _failed)
+			return;
 		if (!Calm(now))
 			return;
 		if (now - _lastMs < MinIntervalMs)
@@ -56,7 +68,7 @@ static class PortGcPacer
 		long start = Stopwatch.GetTimestamp();
 		try
 		{
-			if (inRegion)
+			if (_inRegion)
 			{
 				try { GC.EndNoGCRegion(); }
 				catch (InvalidOperationException) { } // already ended by an allocation overflow or induced GC
@@ -78,6 +90,7 @@ static class PortGcPacer
 			return;
 		}
 		double ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+		PacedLastFrame = true;
 		Paced++;
 		PausedMs += ms;
 		MaxPauseMs = Math.Max(MaxPauseMs, ms);

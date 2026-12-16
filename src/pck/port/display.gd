@@ -84,9 +84,11 @@ var _hand_box: Control = null # NPlayerHand's CardHolderContainer
 var _hand_k := 1.0 # our scale for it
 var _hand_shift := 0.0 # and horizontal shift, canvas units
 var _hand_card_half := 0.0 # half a card's width at scale 1, measured from the first card seen
-var _hand_logged := ""
+var _hand_logged := Vector3.ZERO # card count, rounded scale and shift
 var _hand_room := Vector2(-INF, INF) # widest HUD extents seen (the energy orb pulses), reset per combat and canvas
-var _hand_room_for := ""
+var _hand_room_id := 0
+var _hand_room_size := Vector2.ZERO
+var _hand_room_safe := Rect2i()
 
 # Safe-area insets in logical canvas units. Each side on its own: on an iPhone Duo's outer screen the camera and
 # status column is on one side only, and turning the phone over moves it to the other.
@@ -442,6 +444,8 @@ func _before_draw() -> void:
 # End Turn button. Keep it between them: shift it as little as needed, then shrink it (down to HAND_MIN_SCALE).
 # Wide phones keep the game's layout.
 const HAND_X_EXTENT := [0.0, 100.0, 180.0, 240.0, 340.0, 460.0, 534.0, 565.0, 600.0, 610.0] # outermost card centre
+const HAND_CARD_SCALE := [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.95, 0.9, 0.85]
+const HAND_PILES := ["DrawPile", "DiscardPile", "ExhaustPile"]
 const HAND_GAP := 12.0 # canvas units kept clear between the hand and the HUD on either side
 const HAND_TILT_MARGIN := 20.0 # outer cards are tilted, so their corners reach a little further
 const HAND_MIN_SCALE := 0.7
@@ -455,17 +459,30 @@ func _fit_hand() -> void:
 	var vis := get_viewport().get_visible_rect().size
 	var k := 1.0
 	var shift := 0.0
-	var holders := _hand_box.get_children().filter(func(h): return h is Control)
-	var n := mini(holders.size(), HAND_X_EXTENT.size())
-	var ui := _hand_box.get_parent().get_parent() if _hand_box.get_parent() != null else null
-	if vis.x <= MIN_WIDTH + 1.0 and n > 0 and ui != null and _hand_box.is_visible_in_tree():
+	var n := 0
+	var first: Control
+	var ui: Node
+	if vis.x <= MIN_WIDTH + 1.0 and _hand_box.is_visible_in_tree():
+		var parent := _hand_box.get_parent()
+		if parent != null:
+			ui = parent.get_parent()
+	if ui != null:
+		for i in _hand_box.get_child_count():
+			var holder := _hand_box.get_child(i) as Control
+			if holder != null:
+				if n == 0:
+					first = holder
+				n += 1
+				if n == HAND_X_EXTENT.size():
+					break
+	if n > 0:
 		if _hand_card_half <= 0.0:
-			for c in (holders[0] as Control).get_children():
+			for c in first.get_children():
 				if c is Control and (c as Control).size.x > 50.0:
 					_hand_card_half = (c as Control).size.x * 0.5 * absf((c as Control).scale.x)
 					print("[PORT] hand: card half-width ", _hand_card_half)
 					break
-		var card_scale := 0.8 * ([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.95, 0.9, 0.85][n - 1] as float)
+		var card_scale := 0.8 * (HAND_CARD_SCALE[n - 1] as float)
 		var half: float = HAND_X_EXTENT[n - 1] + (_hand_card_half if _hand_card_half > 0.0 else 150.0) * card_scale \
 			+ HAND_TILT_MARGIN
 		var left := 0.0
@@ -478,7 +495,7 @@ func _fit_hand() -> void:
 			right = minf(right, _global_rect(end_turn).position.x)
 		var piles := ui.get_node_or_null("CombatPileContainer")
 		if piles != null:
-			for pile_name in ["DrawPile", "DiscardPile", "ExhaustPile"]:
+			for pile_name in HAND_PILES:
 				var pile := piles.get_node_or_null(pile_name) as Control
 				if pile != null and pile.is_visible_in_tree():
 					var r := _global_rect(pile)
@@ -486,9 +503,11 @@ func _fit_hand() -> void:
 						left = maxf(left, r.end.x)
 					else:
 						right = minf(right, r.position.x)
-		var room_for := "%s %s %s" % [_hand_box.get_instance_id(), vis, _last_safe]
-		if room_for != _hand_room_for:
-			_hand_room_for = room_for
+		var hand_id := _hand_box.get_instance_id()
+		if hand_id != _hand_room_id or vis != _hand_room_size or _last_safe != _hand_room_safe:
+			_hand_room_id = hand_id
+			_hand_room_size = vis
+			_hand_room_safe = _last_safe
 			_hand_room = Vector2(-INF, INF)
 		_hand_room = Vector2(maxf(_hand_room.x, left), minf(_hand_room.y, right))
 		left = _hand_room.x
@@ -498,7 +517,7 @@ func _fit_hand() -> void:
 		var lo := left + HAND_GAP + half * k - vis.x * 0.5 # allowed range for the shift
 		var hi := right - HAND_GAP - half * k - vis.x * 0.5
 		shift = clampf(0.0, lo, hi) if lo <= hi else (lo + hi) * 0.5
-		var key := "%d %.2f %.0f" % [n, snappedf(k, 0.05), snappedf(shift, 20.0)]
+		var key := Vector3(n, snappedf(k, 0.05), snappedf(shift, 20.0))
 		if key != _hand_logged:
 			_hand_logged = key
 			print("[PORT] hand: %d cards, room %.0f-%.0f -> scale %.2f shift %.0f" % [n, left, right, k, shift])

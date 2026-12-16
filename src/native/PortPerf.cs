@@ -13,6 +13,8 @@ using Godot;
 // "other" is the rest of the frame: input handling (taps run game code there), physics, and waiting for vsync.
 // "metal" is the time the game waited for Metal shader and pipeline compiles (src/ios/metal_pipelines.m), which also
 // reports the background pipeline warm-up in each summary.
+// "interaction" covers foreground touches and the following second, grouped by display-link target.
+// The timings and counters after worstAt are for the longest frame in that group. events = down/up/drag.
 // Benchmark: push a file named port_bench to the app's Documents (devicectl device copy to) and launch; on the main
 // menu it cycles frame pacing / FPS limit / MSAA settings and logs a [BENCH] line per setting, then removes the file.
 static unsafe class PortPerf
@@ -119,16 +121,20 @@ static unsafe class PortPerf
 	{
 		double now = Clock.Elapsed.TotalMilliseconds, dt = now - _lastMs;
 		_lastMs = now;
+		// Snapshot the finished frame before pacing can trigger a collection for the next one.
+		int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
+		TimeSpan pause = GC.GetTotalPauseDuration();
+		double pipe = Pipelines(), metal = MetalMs();
+		bool overflow = PortGcPacer.ObserveRegion();
 		PortFrameRate.Update();
-		PortGcPacer.Update(now);
+		PortFrameRate.Interactions.Record(_bench == null ? PortFrameRate.ActiveTarget : 0,
+			new PortInteractionPerf.Frame(now, dt, _logicMs, _renderMs, g0 - _g0, g1 - _g1, g2 - _g2,
+				(pause - _pause).TotalMilliseconds, PortGcPacer.PacedLastFrame, overflow, pipe - _pipe, metal - _metal));
 		_frames.Add(dt);
 		_logic.Add(_logicMs);
 		_render.Add(_renderMs);
 		if (_bench != null)
 			BenchStep(now, dt);
-		int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
-		TimeSpan pause = GC.GetTotalPauseDuration();
-		double pipe = Pipelines(), metal = MetalMs();
 		if (dt > HitchMs && _hitchLogs++ < 300)
 		{
 			GD.Print($"[PERF] hitch t={now / 1000:F1}s dt={dt:F0}ms gc={g0 - _g0}/{g1 - _g1}/{g2 - _g2} gcPause={(pause - _pause).TotalMilliseconds:F1}ms " +
@@ -147,6 +153,7 @@ static unsafe class PortPerf
 				$"busy(touch/tween)={PortFrameRate.TouchBusy}/{PortFrameRate.TweenBusy} tweens<={PortFrameRate.MaxTweens} oldest={PortFrameRate.OldestTween:F0}s " +
 				$"paced={PortGcPacer.Paced} ({PortGcPacer.PausedMs:F0}ms, max {PortGcPacer.MaxPauseMs:F0}, full {PortGcPacer.Full}) overflows={PortGcPacer.Overflows} " +
 				$"thermal={ObjC.ThermalState()}{(ObjC.LowPowerMode() ? " lowPower" : "")}");
+			PortFrameRate.Interactions.Flush(now, static line => GD.Print(line));
 			GD.Print("[PERF] metal ", NativeStatus("port_metal_status"));
 			string orientation = NativeStatus("port_orientation_status");
 			if (orientation != _orientation)
@@ -159,6 +166,8 @@ static unsafe class PortPerf
 			PortGcPacer.PausedMs = PortGcPacer.MaxPauseMs = 0;
 			_windowStartMs = now; _wg0 = _wg1 = _wg2 = 0; _wPause = TimeSpan.Zero; _wPipe = _wMetal = 0;
 		}
+		_logicMs = _renderMs = 0; // No stale timings if drawing is suspended.
+		PortGcPacer.Update(now);
 	}
 
 	static string Stats(List<double> frames, List<double> logic, List<double> render)
@@ -174,11 +183,10 @@ static unsafe class PortPerf
 			over25 += f > 25 ? 1 : 0;
 			over50 += f > 50 ? 1 : 0;
 		}
-		var fs = new List<double>(frames); fs.Sort();
-		var ls = new List<double>(logic); ls.Sort();
-		var rs = new List<double>(render); rs.Sort();
-		return $"frame p50={P(fs, 0.5):F1} p95={P(fs, 0.95):F1} p99={P(fs, 0.99):F1} max={fs[n - 1]:F0}ms >20ms={over20} >25ms={over25} >50ms={over50} " +
-			$"logic p50={P(ls, 0.5):F1} p95={P(ls, 0.95):F1} render p50={P(rs, 0.5):F1} p95={P(rs, 0.95):F1}";
+		// Both callers clear these lists after logging. Avoid allocating three copies per summary.
+		frames.Sort(); logic.Sort(); render.Sort();
+		return $"frame p50={P(frames, 0.5):F1} p95={P(frames, 0.95):F1} p99={P(frames, 0.99):F1} max={frames[n - 1]:F0}ms >20ms={over20} >25ms={over25} >50ms={over50} " +
+			$"logic p50={P(logic, 0.5):F1} p95={P(logic, 0.95):F1} render p50={P(render, 0.5):F1} p95={P(render, 0.95):F1}";
 	}
 
 	// ---- benchmark (see top) ----
