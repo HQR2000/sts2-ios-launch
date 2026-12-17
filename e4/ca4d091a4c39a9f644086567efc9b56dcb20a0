@@ -1,0 +1,21 @@
+tests/CombatAI/overlay.gd
+  s_c4c8847103d036::t_84ca6044d36760 79-81
+src/pck/port/combat_ai.gd
+  s_c4c8847103d036::t_84ca6044d36760 21,115,131-132,154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "e4ca4d091a4c39a9f644086567efc9b56dcb20a0",
+  "prompts": {},
+  "sessions": {
+    "s_c4c8847103d036": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a283fa-c11f-7b13-8ece-ba83197fd29e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "heqr <heqr@trip.com>"
+    }
+  }
+}
