@@ -18,6 +18,7 @@ var _detail: Label
 var _recommendation: Label
 var _stats: Label
 var _advice: Button
+var _advising := false
 var _replan: Button
 var _since_poll := 0.0
 var _offset := Vector2(0, 100) # from the top right of the safe area, below the game's top bar
@@ -111,7 +112,7 @@ func _process(delta: float) -> void:
 
 func _action(action: String) -> void:
 	if Engine.has_meta("port_combat_ai_action"):
-		if action == "advise" and _advice.text == "停止建议":
+		if action == "advise" and _advising:
 			action = "pause"
 		Engine.get_meta("port_combat_ai_action").call(action)
 	_refresh()
@@ -127,7 +128,8 @@ func _refresh() -> void:
 	_place() # safe insets may swap sides without changing the viewport size
 	var searching: bool = status.get("searching", false)
 	var mode: String = status.get("mode", "idle")
-	_advice.text = "停止建议" if mode == "advice" else "只看建议"
+	_advising = mode == "advice"
+	_advice.text = "停止建议" if _advising else "只看建议"
 	_pause.visible = searching or mode == "auto"
 	_auto.visible = not _pause.visible
 	if not _body.visible:
@@ -149,7 +151,7 @@ func _refresh() -> void:
 	if turns >= 0:
 		stats.append("%d 回合" % turns)
 	if elapsed > 0:
-		stats.append("耗时 %.1f 秒" % (elapsed / 1000.0))
+		stats.append("耗时 %d 毫秒" % elapsed if elapsed < 1000 else "耗时 %.1f 秒" % (elapsed / 1000.0))
 	_stats.text = "   ".join(stats)
 
 

@@ -76,6 +76,9 @@ func run() -> void:
 	check(ui._recommendation.get_line_count() == 3, "recommendation three lines")
 	check(ui._recommendation.get_visible_line_count()==3, "full 3 lines " + str(ui._recommendation.get_visible_line_count()))
 	check(ui._stats.text.contains("战损 0") and ui._stats.text.contains("3.2 秒"), "stats")
+	status.elapsed_ms = 45
+	ui._refresh()
+	check(ui._stats.text.contains("45 毫秒"), "sub-second timing")
 	check(ui._safe_rect().encloses(ui._panel.get_global_rect()),"safe expanded")
 	tap(ui._replan.get_global_rect().get_center()-Vector2(188,0))
 	check(ui._advice.text == "停止建议", "advice toggle")
