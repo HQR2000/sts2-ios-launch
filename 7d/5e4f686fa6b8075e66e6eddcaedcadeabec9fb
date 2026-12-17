@@ -1,0 +1,72 @@
+tests/CombatAI/overlay.gd
+  s_c4c8847103d036::t_82e1eb507b1cae 1-126
+src/native/sts2native.csproj
+  s_c4c8847103d036::t_960aca42dcb69d 26-34
+src/combat-ai/CombatAssistant.cs
+  s_c4c8847103d036::t_fd49940824e55a 187,339-340
+  s_c4c8847103d036::t_e2bf14dbf22a83 43-47,66-69,71-75,113,128-140,194,297-298,346-347
+  s_c4c8847103d036::t_4ddfe294324808 1-42,48-65,70,76-112,114-127,142-150,152-186,188-193,195-296,299-301,303-338,341-345,348-367
+src/combat-ai/CombatPlanner.cs
+  s_c4c8847103d036::t_12659e5874353e 116-117
+  s_cb960e72f30f28::t_c997b49dc27ae3 1-115,118-150
+src/combat-ai/Execution/CombatChoices.cs
+  s_c4c8847103d036::t_1ab495d947ffff 36-37,42-43,67,69-76,78-79,140
+  s_c4c8847103d036::t_86aa0eaaf4e042 1-35,38-41,44-66,68,77,80-139,141-156
+docs/combat-ai-license.txt
+  s_c4c8847103d036::t_ca52093786cb2e 1-22
+docs/combat-ai.zh-CN.md
+  s_c4c8847103d036::t_ca52093786cb2e 1-17,19-34,37-44
+  s_c4c8847103d036::t_0698c45dc93107 18,35-36
+tests/CombatAI/Program.cs
+  s_c4c8847103d036::t_4ef7907f317d8e 1-16,18-20,53-54
+README.md
+  s_c4c8847103d036::t_8ca4262ba33456 169-180,244
+src/combat-ai/CombatExecutor.cs
+  s_c4c8847103d036::t_c4da94df711901 73-74,78-80,191,195,199-201,212,214-218,224-225
+  s_c4c8847103d036::t_6a5f9bf9e97fc2 52,64-65,213,219-221,223
+  s_c4c8847103d036::t_67a804d517abdf 1-51,53-63,66-72,75-77,81-190,192-194,196-198,202-211,222,226-229
+tools/combat_ai.sh
+  s_c4c8847103d036::t_960aca42dcb69d 1-6,9-18,24-28
+  s_c4c8847103d036::t_40e08d9459fe03 7-8,19-23
+build.sh
+  s_c4c8847103d036::t_fd49940824e55a 107-108
+  s_c4c8847103d036::t_960aca42dcb69d 41,58,73,173-178,180-183,418,427,432,435,467,473-485
+  s_c4c8847103d036::t_40e08d9459fe03 179
+tests/CombatAI/CombatAI.csproj
+  s_c4c8847103d036::t_794c3e93c49695 11-12
+  s_c4c8847103d036::t_8fea8616ffa0ff 1-7,9-10,14,16-17
+src/native/Port/PortMultiplayer.cs
+  s_c4c8847103d036::t_f88a21113dc1ab 483,489
+src/pck/port/combat_ai.gd
+  s_c4c8847103d036::t_965f8b8e73435c 1-19,21-55,58-60,64-76,78-113,116-129,131-133,135-206
+  s_c4c8847103d036::t_e6e4ffdbbf659d 56-57,61,77,134
+  s_c4c8847103d036::t_12659e5874353e 20,62-63,114-115,130
+src/native/PortPerf.cs
+  s_c4c8847103d036::t_f88a21113dc1ab 95,97
+tests/CombatAI/check-ui.sh
+  s_c4c8847103d036::t_82e1eb507b1cae 1-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "7d5e4f686fa6b8075e66e6eddcaedcadeabec9fb",
+  "prompts": {},
+  "sessions": {
+    "s_c4c8847103d036": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a283fa-c11f-7b13-8ece-ba83197fd29e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "heqr <heqr@trip.com>"
+    },
+    "s_cb960e72f30f28": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a282e0-a723-7b81-b92a-d01672136622",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "heqr <heqr@trip.com>"
+    }
+  }
+}
