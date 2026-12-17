@@ -23,6 +23,15 @@
     <DefineConstants>$(DefineConstants);$(GameApi)</DefineConstants>
     <NoWarn>$(NoWarn);IL2026;IL2111;IL2075;IL2070;IL3050;IL2080;IL2067;IL2072;IL2055;IL2060;IL3000;IL2057;IL2073;IL2062;IL2059</NoWarn>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(SolverDir)' != ''">
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(SolverDir)' != ''">
+    <Compile Include="$(SolverDir)/src/Core/**/*.cs;$(SolverDir)/src/Import/Combat/*.cs"
+             Exclude="$(SolverDir)/src/**/obj/**/*.cs;$(SolverDir)/src/**/bin/**/*.cs;$(SolverDir)/src/Import/Combat/AssemblyInfo.cs" />
+    <Compile Include="$(SolverDir)/src/Mod/Combat/NativeCardIdentity.cs;$(SolverDir)/src/Mod/Combat/PlannedNativeSelector.cs" />
+  </ItemGroup>
   <ItemGroup>
     <!-- Every game DLL must be referenced: ILC silently stubs missing ones, which then fail at runtime. -->
     <Reference Include="$(GameDataDir)/*.dll" Exclude="$(GameDataDir)/GodotSharp.dll;$(GameDataDir)/sts2.dll" />

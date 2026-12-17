@@ -166,6 +166,18 @@ your saves (or skip that).
 
 Tested on an iPhone 16 Pro Max running iOS 27.
 
+## Offline combat assistant
+
+For **v0.111.1 only**, add `--combat-ai` to a device or simulator build. It adds a Chinese
+touch panel to standard single-player fights and disables script updates for that build.
+The first build downloads and verifies [Spire Solver 0.2.29](https://github.com/rank-Yu/sts2-solver/tree/7311dc83f8a7eeceb0937659e91b5c4ef0dbdb39).
+All decisions run locally. The solver uses the game's deterministic random state, including
+future draws. Predictions can be wrong.
+
+Tap **AI** to expand the panel. **只看建议** shows recommendations. **自动打牌** plays the
+current combat and can spend potions. **暂停** stops new actions. A submitted action may
+still finish. You handle all decisions outside combat. See the [Chinese guide and tests](docs/combat-ai.zh-CN.md).
+
 ## Playing the beta
 
 To play the beta (v0.113.1: the Fool, Blitz and Dread), switch Slay the Spire 2 to `public-beta` in Steam
@@ -229,6 +241,7 @@ time the game waited for compiles (`[PERF] metal`).
 | `--icon game` | Use the game's own pixel-art icon instead of the Ironclad close-up. |
 | `--clean` | Rebuild everything (downloaded tools are kept). |
 | `--no-ota` | Don't download script updates in the app. |
+| `--combat-ai` | Include the [offline combat assistant](#offline-combat-assistant) for v0.111.1. Implies `--no-ota`. |
 | `--ota-url <url>` | Where the app looks for script updates. |
 | `--shaders <folder>` | Shaders and pipelines harvested from a device, to precompile and warm up (see [Smoother first launches](#smoother-first-launches)). Default: `build/shader-cache` if it exists. |
 

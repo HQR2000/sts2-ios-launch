@@ -3,7 +3,7 @@ using Mono.Cecil;
 using Mono.Cecil.Cil;
 using Mono.Cecil.Rocks;
 
-if (args.Length != 2) { Console.Error.WriteLine("usage: patcher <in GodotSharp.dll|sts2.dll> <out dll>"); return 1; }
+if (args.Length != 2 && !(args.Length == 3 && args[2] == "--combat-ai")) { Console.Error.WriteLine("usage: patcher <in GodotSharp.dll|sts2.dll> <out dll> [--combat-ai]"); return 1; }
 var resolver = new DefaultAssemblyResolver();
 resolver.AddSearchDirectory(Path.GetDirectoryName(Path.GetFullPath(args[0]))!);
 var asm = AssemblyDefinition.ReadAssembly(args[0], new ReaderParameters { InMemory = true, AssemblyResolver = resolver });
@@ -680,6 +680,7 @@ else
 	throw new Exception("unknown assembly " + asm.Name.Name);
 }
 
+if (args.Length == 3) CombatAiAccess.Apply(module);
 asm.Write(args[1]);
 Console.WriteLine($"{patched} patches -> {args[1]}");
 // v0.111.1 has the renamed lobby player and the profile path method, but still

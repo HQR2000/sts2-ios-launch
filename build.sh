@@ -38,6 +38,7 @@ Usage: ./build.sh --game <folder> [options]
   --icon game         Use the game's own pixel-art icon instead of rendering the Ironclad close-up.
   --clean             Delete build/work first (downloaded tools are kept).
   --no-ota            Don't download script updates (see tools/ota.sh) in the app.
+  --combat-ai         Build in the offline single-player combat assistant (v0.111.1 only, disables OTA).
   --ota-url <url>     Where the app looks for script updates (a fork's own "ota" release).
   --shaders <folder>  Shader cache and pipelines harvested from a device (tools/harvest_shaders.sh) to precompile
                       into the app and warm up in the background at launch, so new effects don't freeze the game
@@ -54,7 +55,7 @@ show() { local p="${1#$ROOT/}"; echo "$p"; }
 step() { echo "==> $*"; }
 
 GAME_DIR="${STS2_GAME_DIR:-}"; TEAM=""; UNSIGNED=0; INSTALL=0; DEVICE=""; BUNDLE_ID=""; XCODE_APP="${XCODE_APP:-}"; SIM=0
-ICON_MODE="ironclad"; CLEAN=0
+ICON_MODE="ironclad"; CLEAN=0; COMBAT_AI=0
 OTA=1; OTA_URL="https://github.com/FlyingViet/sts2-ios-launch/releases/download/ota/"; SHADERS=""
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -69,6 +70,7 @@ while [[ $# -gt 0 ]]; do
 		--icon) ICON_MODE="$2"; shift 2 ;;
 		--clean) CLEAN=1; shift ;;
 		--no-ota) OTA=0; shift ;;
+		--combat-ai) COMBAT_AI=1; OTA=0; shift ;;
 		--ota-url) OTA_URL="$2"; shift 2 ;;
 		--shaders) SHADERS="$2"; shift 2 ;;
 		-h|--help) usage; exit 0 ;;
@@ -102,7 +104,8 @@ run() {
 fingerprint() {
 	local x
 	for x in "$@"; do
-		if [[ -d "$x" ]]; then (cd "$x" && find . -type f ! -name '.DS_Store' | LC_ALL=C sort | xargs -I{} shasum "{}")
+		# Batch the SDK's thousands of headers, keeping the same per-file SHA and order.
+		if [[ -d "$x" ]]; then (cd "$x" && find . -type f ! -name '.DS_Store' | LC_ALL=C sort | tr '\n' '\0' | xargs -0 shasum)
 		elif [[ -f "$x" ]]; then shasum "$x"
 		else echo "$x"; fi
 	done | shasum | cut -d' ' -f1
@@ -167,6 +170,17 @@ if [[ "$GAME_VERSION" != "$TESTED_GAME_VERSION" && "$GAME_VERSION" != "$TESTED_B
 	echo "         Other versions may fail to patch, and multiplayer needs every player on the same version."
 fi
 SHORT_VERSION="${GAME_VERSION#v}"
+AI_ID="disabled"
+AI_SOLVER=""
+AI_PATCH=""
+if [[ $COMBAT_AI -eq 1 ]]; then
+	[[ "$GAME_VERSION" == "v0.111.1" ]] || die "--combat-ai requires v0.111.1, got $GAME_VERSION"
+	step "Verifying offline combat solver"
+	bash "$ROOT/tools/combat_ai.sh"
+	AI_SOLVER="$BUILD/ai/upstream"
+	AI_PATCH=--combat-ai
+	AI_ID="$(fingerprint "$ROOT/tools/combat_ai.sh" "$ROOT/src/combat-ai")"
+fi
 
 # ---------------------------------------------------------------------------------------------------- signing
 if [[ $UNSIGNED -eq 0 && -z "$TEAM" ]]; then
@@ -401,7 +415,7 @@ for ref in "$DOTNET_ROOT"/packs/Microsoft.NETCore.App.Ref/*/ref/net9.0/*.dll "$D
 	[[ -f "$ref" ]] && rm -f "$WORK/game-data/$(basename "$ref")"
 done
 rm -f "$WORK/game-data/System.Private.CoreLib.dll"
-FP="$(fingerprint "$ROOT/src/patcher" "$ROOT/src/native" "$WORK/game-data" "$IOS_SDK" "$TOOLS_ID")"
+FP="$(fingerprint "$ROOT/src/patcher" "$ROOT/src/native" "$WORK/game-data" "$IOS_SDK" "$TOOLS_ID" "AI $AI_ID")"
 if ! up_to_date native "$FP" || [[ ! -f "$WORK/native-out/sts2native.dylib" ]]; then
 	step "Restoring stock GodotSharp $GODOT_VERSION"
 	run restore dotnet restore "$WORK/proj/sts2.csproj"
@@ -410,14 +424,15 @@ if ! up_to_date native "$FP" || [[ ! -f "$WORK/native-out/sts2native.dylib" ]]; 
 	step "Patching the game's code"
 	rm -rf "$WORK/patcher" "$WORK/patched" && mkdir -p "$WORK/patched" && cp -R "$ROOT/src/patcher" "$WORK/patcher"
 	(cd "$WORK/patcher" && run patch-godotsharp dotnet run -c Release -- "$GODOTSHARP" "$WORK/patched/GodotSharp.dll")
-	if ! (cd "$WORK/patcher" && run patch-sts2 dotnet run -c Release --no-build -- "$WORK/game-data/sts2.dll" "$WORK/patched/sts2.dll"); then
+	if ! (cd "$WORK/patcher" && run patch-sts2 dotnet run -c Release --no-build -- "$WORK/game-data/sts2.dll" "$WORK/patched/sts2.dll" ${AI_PATCH:+"$AI_PATCH"}); then
 		die "patching sts2.dll failed (game version $GAME_VERSION; tested with $LEGACY_GAME_VERSION, $TESTED_GAME_VERSION and $TESTED_BETA_VERSION)"
 	fi
 	step "Compiling the game for iOS (NativeAOT, takes a few minutes)"
 	rm -rf "$WORK/native" "$WORK/native-out" && cp -R "$ROOT/src/native" "$WORK/native"
+	if [[ $COMBAT_AI -eq 1 ]]; then cp -R "$ROOT/src/combat-ai" "$WORK/native/CombatAI"; fi
 	(cd "$WORK/native" && run native-publish dotnet publish -c Release -o "$WORK/native-out" \
 		-p:GameDataDir="$WORK/game-data" -p:PatchedDir="$WORK/patched" -p:IosSdkPath="$IOS_SDK" \
-		-p:GameApi="$(cat "$WORK/patched/game-api.txt")")
+		-p:GameApi="$(cat "$WORK/patched/game-api.txt")" -p:SolverDir="$AI_SOLVER")
 	[[ -f "$WORK/native-out/sts2native.dylib" ]] || die "NativeAOT produced no library (see $(show "$LOGS/native-publish.log"))"
 	mark_done native "$FP"
 fi
@@ -449,12 +464,25 @@ fi
 # Script updates (src/pck/port/ota.gd, tools/ota.sh): the app trusts packs signed with src/ota/public.pem that were
 # made for exactly this compiled code (OTA_COMPAT). built_at is when the scripts were added: older packs are ignored.
 OTA_COMPAT="$(bash "$ROOT/tools/ota.sh" id)"
+if [[ $COMBAT_AI -eq 1 ]]; then OTA_COMPAT="combat-ai-$AI_ID"; fi
 FP="$(fingerprint "$ROOT/src/pck" "$PCK_ID" "${INFO:-no-release-info}" "$ROOT/src/ota" "ota $OTA $OTA_URL $OTA_COMPAT" "$TOOLS_ID" \
 	"$( [[ -d "$BAKE" ]] && fingerprint "$BAKE" || echo no-bake)" "$( [[ -d "$PIPES" ]] && fingerprint "$PIPES" || echo no-pipelines)")"
 if ! up_to_date pck "$FP" || [[ ! -f "$WORK/sts2.pck" ]]; then
 	step "Adding the port's files to the game data (about 2 GB)"
 	PF=()
-	while IFS= read -r f; do PF+=("--patch-file=$f=res://${f#$ROOT/src/pck/}"); done < <(find "$ROOT/src/pck" -type f ! -name '.DS_Store')
+	while IFS= read -r f; do
+		if [[ "$f" == "$ROOT/src/pck/port/combat_ai.gd" && $COMBAT_AI -eq 0 ]]; then continue; fi
+		if [[ "$f" == "$ROOT/src/pck/override.cfg" && $COMBAT_AI -eq 1 ]]; then continue; fi
+		PF+=("--patch-file=$f=res://${f#$ROOT/src/pck/}")
+	done < <(find "$ROOT/src/pck" -type f ! -name '.DS_Store')
+	if [[ $COMBAT_AI -eq 1 ]]; then
+		sed '/^\[autoload\]/a\
+PortCombatAI="*res://port/combat_ai.gd"
+' "$ROOT/src/pck/override.cfg" > "$WORK/override.cfg"
+		PF+=("--patch-file=$WORK/override.cfg=res://override.cfg"
+			"--patch-file=$AI_SOLVER/LICENSE=res://port/combat_ai/LICENSE"
+			"--patch-file=$AI_SOLVER/README.md=res://port/combat_ai/README.md")
+	fi
 	[[ -n "$INFO" ]] && PF+=("--patch-file=$INFO=res://port/release_info.json")
 	{
 		echo "[ota]"

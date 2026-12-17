@@ -92,9 +92,9 @@ static unsafe class PortPerf
 			_preDrawMs = t;
 		};
 		RenderingServer.FramePostDraw += () => _renderMs = Clock.Elapsed.TotalMilliseconds - _preDrawMs;
-		if (FileAccess.FileExists(BenchFlag))
+		if (Godot.FileAccess.FileExists(BenchFlag))
 		{
-			_bench = BenchPlan(FileAccess.GetFileAsString(BenchFlag));
+			_bench = BenchPlan(Godot.FileAccess.GetFileAsString(BenchFlag));
 			PortFrameRate.Adaptive = false; // measure fixed rates
 			DirAccess.RemoveAbsolute(BenchFlag);
 			_benchNextMs = Clock.Elapsed.TotalMilliseconds + BenchDelaySec * 1000;

@@ -480,13 +480,13 @@ static class PortMp
 	// UI preview: adds fake players to a hosted lobby's player list so a full lobby can be checked on one device.
 	static bool PreviewLobby(SceneTree tree)
 	{
-		if (!FileAccess.FileExists(PreviewFlag)) return true;
+		if (!Godot.FileAccess.FileExists(PreviewFlag)) return true;
 		var screen = tree.Root.FindChildren("*", "", true, false)
 			.OfType<NCharacterSelectScreen>().FirstOrDefault(s => s.IsVisibleInTree());
 		if (screen == null) return false;
 		var list = screen.Get("_remotePlayerContainer").As<NRemoteLobbyPlayerContainer>();
 		if (list == null) return false;
-		int fakes = Math.Min(FileAccess.GetFileAsString(PreviewFlag).Trim().ToInt(), MaxPlayers - 1);
+		int fakes = Math.Min(Godot.FileAccess.GetFileAsString(PreviewFlag).Trim().ToInt(), MaxPlayers - 1);
 		DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(PreviewFlag)); // one-shot
 		for (int i = 0; i < fakes; i++)
 			list.OnPlayerConnected(new LobbyPlayer
